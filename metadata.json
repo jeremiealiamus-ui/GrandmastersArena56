@@ -1,0 +1,6 @@
+{
+  "name": "Grandmaster Arena",
+  "description": "Plateforme d'échecs esport PWA hors-ligne avec 12 bots progressifs, mode compétition Elo, 48 puzzles tactiques, ouvertures et défenses accompagnées par un coach IA réactif et analyse post-partie.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
