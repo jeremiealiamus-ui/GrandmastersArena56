@@ -1,0 +1,11 @@
+Dépose ici les 9 images générées dans la conversation avec ces noms exacts :
+
+1. coach-neutral.png     -> Coach de référence (posture calme, cavalier en bois)
+2. coach-happy.png       -> Coach expression validée (fond menthe-crème)
+3. coach-alert.png       -> Coach expression analytique/alerte (main au menton, fond sable)
+4. engine-stockfish.png  -> Cavalier d'obsidienne & laiton (Ordinateur / Moteur)
+5. bots-neophyte.png     -> Planche 2x2 Néophyte (Léo, Chloé, Lucas, Claire)
+6. bots-amateur.png      -> Planche 3x2 Amateur (Sam, Enzo, Inès, Maya, Noah)
+7. bots-club.png         -> Planche 2x2 Club (Karim, Amir, Sophie, Hugo)
+8. bots-master.png       -> Planche 3x2 Avancé/Maître/Joueur (Nadia, Thomas, Elena, Viktor, Kronos GM, Joueur)
+9. ui-medals.png         -> Planche 8 divisions (Novice -> Maître) + 3 couronnes + flamme + éclair + trophée

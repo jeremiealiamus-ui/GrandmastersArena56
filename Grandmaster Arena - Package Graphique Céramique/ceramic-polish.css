@@ -1,0 +1,89 @@
+/* ==========================================================================
+   Grandmaster Arena — Finitions Tactiles "Argile Mat & Céramique" (Mode Sombre)
+   À importer dans src/index.css : @import "./styles/ceramic-polish.css";
+   ========================================================================== */
+
+/* 1. Bouton CTA primaire à biseau 3D subtil (style app d'échecs moderne) */
+.btn-cta-3d {
+  background-color: var(--accent, #81B64C);
+  color: var(--accent-contrast, #FFFFFF);
+  border-bottom: 4px solid color-mix(in srgb, var(--accent, #81B64C) 68%, #000000);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition: transform 110ms ease, filter 120ms ease, border-bottom-width 110ms ease;
+}
+
+.btn-cta-3d:hover {
+  filter: brightness(1.06);
+}
+
+.btn-cta-3d:active {
+  transform: translateY(2px);
+  border-bottom-width: 2px;
+}
+
+/* 2. Anneaux dynamiques sur les avatars céramique */
+@keyframes ceramicTurnPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px var(--accent, #81B64C), 0 0 0 5px rgba(129, 182, 76, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 0 2px var(--accent, #81B64C), 0 0 0 8px rgba(129, 182, 76, 0.04);
+  }
+}
+
+.ceramic-avatar-turn {
+  animation: ceramicTurnPulse 2.2s ease-in-out infinite;
+}
+
+.ceramic-avatar-winner {
+  box-shadow: 0 0 0 2.5px #EAB308, 0 0 18px rgba(234, 179, 8, 0.38) !important;
+}
+
+.ceramic-avatar-master {
+  box-shadow: 0 0 0 2px #D4AF37, 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* 3. Micro-feedbacks sur l'échiquier (ChessBoard2D.tsx) */
+.king-check-halo {
+  background: radial-gradient(
+    circle at center,
+    rgba(224, 82, 82, 0.82) 0%,
+    rgba(202, 52, 49, 0.46) 52%,
+    rgba(202, 52, 49, 0) 76%
+  );
+}
+
+.piece-lifted {
+  transform: scale(1.07);
+  filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.42));
+  transition: transform 90ms ease, filter 90ms ease;
+}
+
+@keyframes boardShakeError {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+  85% { transform: translateX(3px); }
+}
+
+.board-shake-error {
+  animation: boardShakeError 180ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+/* 4. Pastilles de qualité de coup à contraste garanti sur toutes les cases */
+.move-badge-pill {
+  border: 2px solid #262421;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+}
+
+/* 5. Carte surface céramique subtile sur mode sombre */
+.ceramic-card {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface, #302E2B) 100%, #FFFFFF 3%) 0%,
+    var(--bg-surface, #302E2B) 100%
+  );
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
