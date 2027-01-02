@@ -74,7 +74,17 @@ export const HubView: React.FC<HubViewProps> = ({
     return combined.slice(0, 3);
   }, [profile.repertoireMastery]);
 
-  const recentGames = useMemo(() => savedGames.slice(0, 5), [savedGames]);
+  const homeGames = useMemo(
+    () =>
+      savedGames.filter(
+        (g) =>
+          g.mode === 'competitive' ||
+          (g.mode === 'bot' && g.opponentId !== 'fen-import' && g.opponentId !== 'pgn-import')
+      ),
+    [savedGames]
+  );
+
+  const recentGames = useMemo(() => homeGames.slice(0, 5), [homeGames]);
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-5 px-3 py-4 pb-36 sm:px-6 lg:pb-10">
@@ -425,7 +435,7 @@ export const HubView: React.FC<HubViewProps> = ({
               Historique des parties
             </h2>
             <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 font-mono-num text-xs font-bold text-[var(--text-secondary)]">
-              {savedGames.length}
+              {homeGames.length}
             </span>
           </div>
           <span className="text-xs font-semibold text-[var(--text-secondary)]">Précision</span>

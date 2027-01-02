@@ -1,19 +1,26 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Chess} from 'chess.js';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
   GraduationCap,
-  Play,
+  Lightbulb,
   RotateCcw,
   Shield,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {REPERTOIRE_LINES} from '../data/repertoire';
 import type {AppSettings, BoardArrow, PieceType, RepertoireLine} from '../types/chess';
 import {soundFX} from '../utils/sound';
 import {ChessBoard2D} from './ChessBoard2D';
+import {CoachBubbleTop, type CoachBubbleTone} from './CoachBubbleTop';
 
 interface RepertoireViewProps {
   mastery: Record<string, {drillsCompleted: number; coachGames: number}>;
@@ -30,7 +37,9 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
 }) => {
   const [catFilter, setCatFilter] = useState<'all' | 'opening' | 'defense'>('all');
   const [colorFilter, setColorFilter] = useState<'all' | 'w' | 'b'>('all');
-  const [selectedId, setSelectedId] = useState<string>(REPERTOIRE_LINES[0].id);
+  // null = State 1 (Catalogue only, no board below); string = State 2 (Locked fullscreen lesson)
+  const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const filteredLines = useMemo(() => {
     return REPERTOIRE_LINES.filter((r) => {
@@ -40,60 +49,94 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
     });
   }, [catFilter, colorFilter]);
 
-  const activeLine = useMemo(() => {
-    return (
-      filteredLines.find((r) => r.id === selectedId) ??
-      filteredLines[0] ??
-      REPERTOIRE_LINES[0]
-    );
-  }, [filteredLines, selectedId]);
+  const activeLine = useMemo<RepertoireLine | null>(() => {
+    if (!activeLessonId) return null;
+    return REPERTOIRE_LINES.find((r) => r.id === activeLessonId) ?? null;
+  }, [activeLessonId]);
+
+  type LessonStepSnapshot = {
+    fen: string;
+    lastMove: {from: string; to: string} | null;
+    stepIdx: number;
+  };
 
   // Interactive Guided Drill State
-  const [fen, setFen] = useState<string>(() => new Chess().fen());
-  const [stepIdx, setStepIdx] = useState<number>(0);
+  const [lessonHistory, setLessonHistory] = useState<LessonStepSnapshot[]>(() => [
+    {fen: new Chess().fen(), lastMove: null, stepIdx: 0},
+  ]);
+  const [historyCursor, setHistoryCursor] = useState<number>(0);
   const [showGuideArrow, setShowGuideArrow] = useState<boolean>(true);
+  const [hintSquare, setHintSquare] = useState<string | null>(null);
+  const [forceHintArrow, setForceHintArrow] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<string>('');
+  const [feedbackTone, setFeedbackTone] = useState<CoachBubbleTone>('neutral');
   const [completed, setCompleted] = useState<boolean>(false);
+  const replyTimerRef = useRef<number | null>(null);
 
-  // Reset drill when switching opening/defense
+  const currentSnap = lessonHistory[historyCursor] ?? lessonHistory[0];
+  const fen = currentSnap?.fen ?? new Chess().fen();
+  const lastMove = currentSnap?.lastMove ?? null;
+  const stepIdx = currentSnap?.stepIdx ?? 0;
+  const isAtCompletedEnd = completed && historyCursor === lessonHistory.length - 1;
+  const minHistoryCursor =
+    activeLine?.playerColor === 'b' && lessonHistory.length > 1 ? 1 : 0;
+
+  // Reset drill when entering a lesson
   useEffect(() => {
-    const start = new Chess();
-    setFen(start.fen());
-    setStepIdx(0);
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    if (!activeLine) return;
+    const startFen = new Chess().fen();
+    setLessonHistory([{fen: startFen, lastMove: null, stepIdx: 0}]);
+    setHistoryCursor(0);
     setCompleted(false);
+    setHintSquare(null);
+    setForceHintArrow(false);
+    setSheetOpen(false);
+    setFeedbackTone('info');
     setFeedback(
       activeLine.playerColor === 'w'
-        ? 'Jouez le premier coup théorique des Blancs (flèche bleue).'
-        : 'Les Blancs ouvrent automatiquement — préparez votre réponse théorique !'
+        ? `Objectif : jouez le premier coup théorique des Blancs (${activeLine.movesSan[0]}).`
+        : 'Les Blancs ouvrent automatiquement — préparez votre réponse théorique.'
     );
 
-    // If player plays Black, auto-play White's 1st move
     if (activeLine.playerColor === 'b' && activeLine.movesSan.length > 0) {
-      const timer = window.setTimeout(() => {
+      replyTimerRef.current = window.setTimeout(() => {
         const c = new Chess();
         const mv = c.move(activeLine.movesSan[0]);
         if (mv) {
           soundFX.playMove();
-          setFen(c.fen());
-          setStepIdx(1);
+          setLessonHistory([
+            {fen: startFen, lastMove: null, stepIdx: 0},
+            {fen: c.fen(), lastMove: {from: mv.from, to: mv.to}, stepIdx: 1},
+          ]);
+          setHistoryCursor(1);
+          setFeedbackTone('info');
           setFeedback(`Les Blancs jouent ${mv.san}. Répondez selon ${activeLine.name}.`);
         }
       }, 360);
-      return () => window.clearTimeout(timer);
     }
+    return () => {
+      if (replyTimerRef.current) {
+        window.clearTimeout(replyTimerRef.current);
+        replyTimerRef.current = null;
+      }
+    };
   }, [activeLine]);
 
   const expectedMoveInfo = useMemo(() => {
-    if (completed || stepIdx >= activeLine.movesSan.length) return null;
+    if (!activeLine || isAtCompletedEnd || stepIdx >= activeLine.movesSan.length) return null;
     const c = new Chess(fen);
     const san = activeLine.movesSan[stepIdx];
     const legal = c.moves({verbose: true}).find((m) => m.san === san);
     if (!legal) return null;
     return {san, from: legal.from, to: legal.to};
-  }, [fen, stepIdx, activeLine, completed]);
+  }, [fen, stepIdx, activeLine, isAtCompletedEnd]);
 
   const drillArrows = useMemo<BoardArrow[]>(() => {
-    if (!showGuideArrow || !expectedMoveInfo) return [];
+    if ((!showGuideArrow && !forceHintArrow) || !expectedMoveInfo) return [];
     return [
       {
         from: expectedMoveInfo.from,
@@ -102,10 +145,10 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
         label: expectedMoveInfo.san,
       },
     ];
-  }, [showGuideArrow, expectedMoveInfo]);
+  }, [showGuideArrow, forceHintArrow, expectedMoveInfo]);
 
   const handleDrillMove = (from: string, to: string, promotion?: PieceType) => {
-    if (completed || !expectedMoveInfo) return false;
+    if (!activeLine || isAtCompletedEnd || !expectedMoveInfo) return false;
     const chess = new Chess(fen);
     if (chess.turn() !== activeLine.playerColor) return false;
     const mv = chess.move({from, to, promotion});
@@ -113,46 +156,72 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
 
     if (mv.san !== expectedMoveInfo.san) {
       soundFX.playError();
+      setFeedbackTone('error');
       setFeedback(
-        `Déviation : ${mv.san} sort de la ligne. La bonne manière théorique ici est ${expectedMoveInfo.san}.`
+        `Déviation (${mv.san}). Ici, la ligne théorique joue ${expectedMoveInfo.san} (${expectedMoveInfo.from}→${expectedMoveInfo.to}).`
       );
       return false;
     }
 
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+
     soundFX.playMove();
     const afterPlayerFen = chess.fen();
-    setFen(afterPlayerFen);
-
     const nextIdx = stepIdx + 1;
+    const truncated = lessonHistory.slice(0, historyCursor + 1);
+    const afterPlayerHistory: LessonStepSnapshot[] = [
+      ...truncated,
+      {fen: afterPlayerFen, lastMove: {from: mv.from, to: mv.to}, stepIdx: nextIdx},
+    ];
+    setLessonHistory(afterPlayerHistory);
+    setHistoryCursor(afterPlayerHistory.length - 1);
+    setHintSquare(null);
+    setForceHintArrow(false);
+
     if (nextIdx >= activeLine.movesSan.length) {
       setCompleted(true);
-      setStepIdx(nextIdx);
       soundFX.playSuccess();
+      setFeedbackTone('success');
       setFeedback(`Ligne maîtrisée ! Vous connaissez les coups clés de ${activeLine.name}.`);
       onCompleteDrill(activeLine.id);
       return true;
     }
 
-    setStepIdx(nextIdx);
-    const principleTip = activeLine.principles[Math.floor(nextIdx / 2) % activeLine.principles.length];
-    setFeedback(`Excellent (${mv.san}) ! Principe : ${principleTip}`);
+    setCompleted(false);
+    const principleTip =
+      activeLine.principles[Math.floor(nextIdx / 2) % activeLine.principles.length];
+    setFeedbackTone('success');
+    setFeedback(`Bien joué (${mv.san}) ! ${principleTip}`);
 
     // Auto-play opponent's next theoretical reply
-    window.setTimeout(() => {
+    const lineRef = activeLine;
+    replyTimerRef.current = window.setTimeout(() => {
       const oppChess = new Chess(afterPlayerFen);
-      const oppSan = activeLine.movesSan[nextIdx];
+      const oppSan = lineRef.movesSan[nextIdx];
       if (!oppSan) return;
       const oppMv = oppChess.move(oppSan);
       if (oppMv) {
         soundFX.playMove();
-        setFen(oppChess.fen());
         const afterOppIdx = nextIdx + 1;
-        setStepIdx(afterOppIdx);
-        if (afterOppIdx >= activeLine.movesSan.length) {
+        const afterOppSnap: LessonStepSnapshot = {
+          fen: oppChess.fen(),
+          lastMove: {from: oppMv.from, to: oppMv.to},
+          stepIdx: afterOppIdx,
+        };
+        setLessonHistory((prev) => {
+          const next = [...prev, afterOppSnap];
+          setHistoryCursor(next.length - 1);
+          return next;
+        });
+        if (afterOppIdx >= lineRef.movesSan.length) {
           setCompleted(true);
           soundFX.playSuccess();
-          setFeedback(`Ligne complète ! Lancez maintenant une partie accompagnée par le Coach IA.`);
-          onCompleteDrill(activeLine.id);
+          setFeedbackTone('success');
+          setFeedback('Ligne complète ! Passez en partie réelle contre un bot avec « Pratiquer ».');
+          onCompleteDrill(lineRef.id);
         }
       }
     }, 380);
@@ -160,31 +229,335 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
     return true;
   };
 
+  const handleLessonStepBack = () => {
+    if (!activeLine || historyCursor <= minHistoryCursor) return;
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    setHintSquare(null);
+    setForceHintArrow(false);
+    let turnAtCur = activeLine.playerColor;
+    try {
+      turnAtCur = new Chess(fen).turn();
+    } catch {
+      turnAtCur = activeLine.playerColor;
+    }
+    const step = turnAtCur === activeLine.playerColor && historyCursor - 2 >= minHistoryCursor ? 2 : 1;
+    const nextCursor = Math.max(minHistoryCursor, historyCursor - step);
+    setHistoryCursor(nextCursor);
+    setFeedbackTone('info');
+    setFeedback('Position précédente — rejouez le coup ou avancez avec Suiv.');
+  };
+
+  const handleLessonStepForward = () => {
+    if (!activeLine || historyCursor >= lessonHistory.length - 1) return;
+    setHintSquare(null);
+    setForceHintArrow(false);
+    let turnAtCur = activeLine.playerColor;
+    try {
+      turnAtCur = new Chess(fen).turn();
+    } catch {
+      turnAtCur = activeLine.playerColor;
+    }
+    const step =
+      turnAtCur === activeLine.playerColor && historyCursor + 2 < lessonHistory.length ? 2 : 1;
+    setHistoryCursor(Math.min(lessonHistory.length - 1, historyCursor + step));
+  };
+
   const resetDrill = () => {
-    const start = new Chess();
-    setFen(start.fen());
-    setStepIdx(0);
+    if (!activeLine) return;
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    const startFen = new Chess().fen();
+    setLessonHistory([{fen: startFen, lastMove: null, stepIdx: 0}]);
+    setHistoryCursor(0);
     setCompleted(false);
+    setHintSquare(null);
+    setForceHintArrow(false);
+    setFeedbackTone('info');
+    setFeedback(
+      activeLine.playerColor === 'w'
+        ? `C'est reparti : jouez ${activeLine.movesSan[0]} avec les Blancs.`
+        : 'Les Blancs ouvrent — préparez votre réponse.'
+    );
     if (activeLine.playerColor === 'b' && activeLine.movesSan.length > 0) {
-      window.setTimeout(() => {
+      const lineRef = activeLine;
+      replyTimerRef.current = window.setTimeout(() => {
         const c = new Chess();
-        c.move(activeLine.movesSan[0]);
-        setFen(c.fen());
-        setStepIdx(1);
+        const mv = c.move(lineRef.movesSan[0]);
+        if (mv) {
+          soundFX.playMove();
+          setLessonHistory([
+            {fen: startFen, lastMove: null, stepIdx: 0},
+            {fen: c.fen(), lastMove: {from: mv.from, to: mv.to}, stepIdx: 1},
+          ]);
+          setHistoryCursor(1);
+          setFeedback(`Les Blancs jouent ${mv.san}. Répondez selon ${lineRef.name}.`);
+        }
       }, 260);
     }
   };
 
+  const handleHint = () => {
+    if (!expectedMoveInfo) return;
+    setHintSquare(expectedMoveInfo.from);
+    setForceHintArrow(true);
+    setFeedbackTone('info');
+    setFeedback(
+      `Indice : déplacez la pièce en ${expectedMoveInfo.from} vers ${expectedMoveInfo.to} (${expectedMoveInfo.san}).`
+    );
+  };
+
+  // ==================== ÉTAT 2 : LEÇON PLEIN ÉCRAN VERROUILLÉE (0 SCROLL) ====================
+  if (activeLine) {
+    const totalSteps = activeLine.movesSan.length;
+    const currentStep = Math.min(stepIdx, totalSteps);
+    const shortTitle = activeLine.name.replace(/\s*\([^)]*\)\s*/g, '').trim();
+
+    return (
+      <div className="fixed inset-0 z-40 flex h-[100dvh] flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] lg:static lg:z-auto lg:h-screen">
+        {/* Top Bar (1 compact line) */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:px-4">
+          <button
+            type="button"
+            onClick={() => setActiveLessonId(null)}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Cours</span>
+          </button>
+
+          <div className="flex min-w-0 items-center gap-1.5 text-center">
+            <span className="truncate font-display text-sm font-bold text-[var(--text-primary)]">
+              {shortTitle}
+            </span>
+            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[var(--text-muted)]">
+              {activeLine.eco}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="rounded-md bg-[var(--accent-soft)] px-2 py-1 font-mono-num text-[11px] font-bold text-[var(--accent)]">
+              {currentStep}/{totalSteps}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSheetOpen(true)}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Fiche</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Top Coach Bubble */}
+        <CoachBubbleTop
+          message={feedback}
+          tone={feedbackTone}
+          stepLabel={`Étape ${currentStep}/${totalSteps}`}
+          classification={completed ? 'best' : feedbackTone === 'error' ? 'inaccuracy' : null}
+          moreLabel="Fiche"
+          onOpenMore={() => setSheetOpen(true)}
+        />
+
+        {/* Center Board — 100% visible, centered, touch-action: none */}
+        <div className="flex min-h-0 flex-1 items-center justify-center px-2 py-1">
+          <div className="w-[min(94vw,calc(100dvh-232px),560px)]">
+            <ChessBoard2D
+              fen={fen}
+              orientation={activeLine.playerColor}
+              interactive={!isAtCompletedEnd}
+              allowedColor={activeLine.playerColor}
+              lastMove={lastMove}
+              arrows={drillArrows}
+              highlightSquare={hintSquare}
+              showCoordinates={settings.showCoordinates}
+              autoPromoteQueen={settings.autoPromoteQueen}
+              animationsEnabled={settings.animationsEnabled}
+              onMove={handleDrillMove}
+            />
+          </div>
+        </div>
+
+        {/* Fixed Bottom Action Bar (6 tactile buttons: Flèche | Indice | < | > | Refaire | Pratiquer) */}
+        <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          <div className="mx-auto grid w-full max-w-[640px] grid-cols-6 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setShowGuideArrow((v) => !v);
+                setForceHintArrow(false);
+              }}
+              className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border px-1 text-[10px] font-semibold transition-fast ${
+                showGuideArrow
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <ArrowUpRight className="h-4 w-4" />
+              <span>Flèche</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleHint}
+              disabled={isAtCompletedEnd}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 transition-fast"
+            >
+              <Lightbulb className="h-4 w-4 text-amber-400" />
+              <span>Indice</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLessonStepBack}
+              disabled={historyCursor <= minHistoryCursor}
+              aria-label="Coup précédent"
+              title="Revenir en arrière pour revoir ou rejouer le coup"
+              className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span>Préc.</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLessonStepForward}
+              disabled={historyCursor >= lessonHistory.length - 1}
+              aria-label="Coup suivant"
+              title="Avancer dans les coups de la leçon"
+              className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+            >
+              <ChevronRight className="h-4 w-4" />
+              <span>Suiv.</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={resetDrill}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Refaire</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onTrainWithCoach(activeLine)}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition-fast"
+              style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+            >
+              <Sparkles className="h-4 w-4" />
+              <span className="truncate">Pratiquer</span>
+            </button>
+          </div>
+        </footer>
+
+        {/* Fiche Modal (Bonnes manières, Pièges à éviter, Ligne principale) */}
+        {sheetOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+            onClick={() => setSheetOpen(false)}
+          >
+            <div
+              className="max-h-[82dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                <div>
+                  <p className="text-[11px] font-semibold text-[var(--accent)]">
+                    {activeLine.category === 'opening' ? 'Ouverture' : 'Défense'} ·{' '}
+                    {activeLine.playerColor === 'w' ? 'Blancs' : 'Noirs'} · {activeLine.eco}
+                  </p>
+                  <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                    {activeLine.name}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSheetOpen(false)}
+                  aria-label="Fermer la fiche"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs">
+                <p className="leading-relaxed text-[var(--text-secondary)]">{activeLine.summary}</p>
+
+                <div>
+                  <p className="text-[11px] font-semibold text-[var(--text-muted)]">Ligne principale</p>
+                  <p className="mt-1 rounded-xl bg-[var(--bg-elevated)] p-2.5 font-mono-num text-xs text-[var(--text-primary)]">
+                    {activeLine.movesSan
+                      .map((san, idx) => (idx % 2 === 0 ? `${idx / 2 + 1}.${san}` : san))
+                      .join(' ')}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="mb-1.5 flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <GraduationCap className="h-4 w-4 text-[var(--accent)]" />
+                    Bonnes manières théoriques
+                  </p>
+                  <ul className="space-y-1.5 text-[var(--text-secondary)]">
+                    {activeLine.principles.map((p, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                        <span>{p}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div>
+                  <p className="mb-1.5 flex items-center gap-1.5 font-semibold text-amber-400">
+                    <AlertTriangle className="h-4 w-4" />
+                    Pièges & risques à éviter
+                  </p>
+                  <ul className="space-y-1 text-[var(--text-secondary)]">
+                    {activeLine.trapsToAvoid.map((t, i) => (
+                      <li key={i}>· {t}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      onTrainWithCoach(activeLine);
+                    }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold transition-fast"
+                    style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Pratiquer vs Bot avec le Coach IA
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== ÉTAT 1 : CATALOGUE UNIQUEMENT (PAS D'ÉCHIQUIER EN DESSOUS) ====================
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 pb-24 sm:px-6 lg:pb-8">
-      {/* Header & Filters */}
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 pb-24 sm:px-6 lg:pb-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-            Ouvertures & Défenses (Blancs / Noirs)
+            Cours — Ouvertures & Défenses
           </h1>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            Répétition guidée pas à pas + entraînement en partie réelle avec le Coach IA et flèches risques/opportunités.
+            Choisissez une ligne pour lancer la leçon interactive plein écran avec votre Coach.
           </p>
         </div>
 
@@ -192,7 +565,7 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
           <div className="flex gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
             {(
               [
-                {id: 'all', label: 'Tout (16)'},
+                {id: 'all', label: `Tout (${REPERTOIRE_LINES.length})`},
                 {id: 'opening', label: 'Ouvertures'},
                 {id: 'defense', label: 'Défenses'},
               ] as const
@@ -237,175 +610,53 @@ export const RepertoireView: React.FC<RepertoireViewProps> = ({
         </div>
       </div>
 
-      {/* Main 3-Part Layout */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[310px_minmax(0,1fr)]">
-        {/* Catalog List */}
-        <div className="flex max-h-[260px] flex-col gap-2 overflow-y-auto pr-1 lg:max-h-[700px]">
-          {filteredLines.map((line) => {
-            const isSelected = line.id === activeLine.id;
-            const stats = mastery[line.id];
-            return (
-              <button
-                key={line.id}
-                type="button"
-                onClick={() => setSelectedId(line.id)}
-                className={`rounded-xl border p-3 text-left transition-fast ${
-                  isSelected
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]/70'
-                }`}
-              >
+      {/* Catalogue Grid */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        {filteredLines.map((line) => {
+          const stats = mastery[line.id];
+          return (
+            <button
+              key={line.id}
+              type="button"
+              onClick={() => setActiveLessonId(line.id)}
+              className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-left transition-fast hover:border-[var(--accent)] hover:bg-[var(--bg-elevated)]/70"
+            >
+              <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                     {line.category === 'opening' ? (
-                      <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <BookOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                     ) : (
-                      <Shield className="h-3.5 w-3.5 text-sky-400" />
+                      <Shield className="h-4 w-4 shrink-0 text-sky-400" />
                     )}
                     <span className="truncate">{line.name}</span>
                   </span>
-                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                  <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[var(--text-muted)]">
                     {line.eco}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-                  <span>
-                    {line.playerColor === 'w' ? 'Blancs' : 'Noirs'} · {line.difficulty}
+                <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {line.summary}
+                </p>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-secondary)]">
+                <span>
+                  {line.playerColor === 'w' ? 'Blancs' : 'Noirs'} · {line.difficulty} ·{' '}
+                  {line.movesSan.length} coups
+                </span>
+                {stats && stats.drillsCompleted > 0 ? (
+                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent)]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {stats.drillsCompleted}x
                   </span>
-                  {stats && stats.drillsCompleted > 0 && (
-                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent)]">
-                      <CheckCircle2 className="h-3 w-3" />
-                      {stats.drillsCompleted}x
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Interactive Drill & Theory Card */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,480px)_1fr]">
-          {/* Left: Guided Drill Board */}
-          <div className="flex flex-col gap-2.5">
-            <ChessBoard2D
-              fen={fen}
-              orientation={activeLine.playerColor}
-              interactive={!completed}
-              allowedColor={activeLine.playerColor}
-              arrows={drillArrows}
-              showCoordinates={settings.showCoordinates}
-              onMove={handleDrillMove}
-            />
-
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={showGuideArrow}
-                  onChange={(e) => setShowGuideArrow(e.target.checked)}
-                  className="h-4 w-4 accent-[var(--accent)]"
-                />
-                Flèche théorique guidée
-              </label>
-              <button
-                type="button"
-                onClick={resetDrill}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Recommencer
-              </button>
-            </div>
-          </div>
-
-          {/* Right: Theory Principles + Launch AI Coach Match */}
-          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-            <div className="space-y-3">
-              <div>
-                <p className="text-xs font-semibold text-[var(--accent)]">
-                  {activeLine.category === 'opening' ? 'Ouverture' : 'Défense'} ·{' '}
-                  {activeLine.playerColor === 'w' ? 'Vous jouez les Blancs' : 'Vous jouez les Noirs'} · {activeLine.eco}
-                </p>
-                <h2 className="mt-0.5 font-display text-xl font-bold text-[var(--text-primary)]">
-                  {activeLine.name}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {activeLine.summary}
-                </p>
+                ) : (
+                  <span className="font-semibold text-[var(--accent)]">Démarrer →</span>
+                )}
               </div>
-
-              {/* Live Drill Feedback Box */}
-              <div
-                className={`rounded-xl border p-3 text-xs leading-relaxed ${
-                  completed
-                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                }`}
-              >
-                <p className="font-mono-num text-[11px] font-bold text-[var(--accent)]">
-                  Progression : {Math.min(stepIdx, activeLine.movesSan.length)} / {activeLine.movesSan.length} coups
-                </p>
-                <p className="mt-1">{feedback}</p>
-              </div>
-
-              {/* Sequence Preview */}
-              <div>
-                <p className="text-[11px] font-semibold text-[var(--text-muted)]">Ligne principale</p>
-                <p className="mt-1 rounded-lg bg-[var(--bg-elevated)]/70 p-2 font-mono-num text-xs text-[var(--text-primary)]">
-                  {activeLine.movesSan
-                    .map((san, idx) => (idx % 2 === 0 ? `${idx / 2 + 1}.${san}` : san))
-                    .join(' ')}
-                </p>
-              </div>
-
-              {/* Good Theoretical Manners */}
-              <div>
-                <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <GraduationCap className="h-4 w-4 text-[var(--accent)]" />
-                  Bonnes manières théoriques
-                </p>
-                <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
-                  {activeLine.principles.map((p, i) => (
-                    <li key={i} className="flex items-start gap-2">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                      <span>{p}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Traps to Avoid */}
-              <div>
-                <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-amber-400">
-                  <AlertTriangle className="h-4 w-4" />
-                  Pièges & risques à éviter
-                </p>
-                <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
-                  {activeLine.trapsToAvoid.map((t, i) => (
-                    <li key={i}>· {t}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            {/* Primary CTA: Launch Reactive AI Coach Match on this Opening/Defense */}
-            <div className="border-t border-[var(--border-subtle)] pt-3">
-              <button
-                type="button"
-                onClick={() => onTrainWithCoach(activeLine)}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-fast"
-                style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-              >
-                <Sparkles className="h-4 w-4" />
-                S’entraîner avec le Coach IA (Rapide 10 min)
-              </button>
-              <p className="mt-1.5 text-center text-[11px] text-[var(--text-muted)]">
-                Match complet accompagné : flèches théorie, opportunités, risques et conseils IA en direct.
-              </p>
-            </div>
-          </div>
-        </div>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

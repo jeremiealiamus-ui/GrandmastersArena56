@@ -1,16 +1,14 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {Chess} from 'chess.js';
 import {
-  AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
-  GraduationCap,
   Lightbulb,
   Loader2,
-  RotateCcw,
-  Sparkles,
+  SkipForward,
   Target,
 } from 'lucide-react';
 import type {
@@ -23,10 +21,10 @@ import type {
 } from '../types/chess';
 import {askCoachQuestion} from '../services/coachApi';
 import {useOnlineStatus} from '../hooks/usePWA';
-import {MOVE_BADGE_META} from '../utils/moveBadges';
 import {soundFX} from '../utils/sound';
 import {CapturedPiecesBar} from './CapturedPiecesBar';
 import {ChessBoard2D} from './ChessBoard2D';
+import {CoachBubbleTop, type CoachBubbleTone} from './CoachBubbleTop';
 
 interface CriticalMomentsViewProps {
   moments: CriticalMomentItem[];
@@ -59,7 +57,38 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
   const [coachHint, setCoachHint] = useState<string | null>(null);
   const [loadingHint, setLoadingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
-  const [boardFen, setBoardFen] = useState<string>(() => moments[0]?.fenBefore || new Chess().fen());
+  type MomentStepSnapshot = {
+    fen: string;
+    lastMove: {from: string; to: string} | null;
+  };
+
+  const buildLineHistory = (
+    startFen: string,
+    uciLine: string[]
+  ): MomentStepSnapshot[] => {
+    const snaps: MomentStepSnapshot[] = [{fen: startFen, lastMove: null}];
+    const sim = new Chess(startFen);
+    for (const uci of uciLine) {
+      if (!uci || uci.length < 4) break;
+      try {
+        const mv = sim.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: (uci.slice(4, 5) || undefined) as PieceType | undefined,
+        });
+        if (!mv) break;
+        snaps.push({fen: sim.fen(), lastMove: {from: mv.from, to: mv.to}});
+      } catch {
+        break;
+      }
+    }
+    return snaps;
+  };
+
+  const [momentHistory, setMomentHistory] = useState<MomentStepSnapshot[]>(() => [
+    {fen: moments[0]?.fenBefore || new Chess().fen(), lastMove: null},
+  ]);
+  const [historyCursor, setHistoryCursor] = useState<number>(0);
 
   const current = moments[index] ?? null;
   const masteredSet = useMemo(() => new Set(masteredMomentIds), [masteredMomentIds]);
@@ -68,9 +97,15 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
     [moments, masteredSet]
   );
 
+  const currentSnap = momentHistory[historyCursor] ?? momentHistory[0];
+  const boardFen = currentSnap?.fen ?? (current?.fenBefore || new Chess().fen());
+  const boardLastMove = currentSnap?.lastMove ?? null;
+  const isAtStartPosition = historyCursor === 0;
+
   useEffect(() => {
     if (!current) return;
-    setBoardFen(current.fenBefore);
+    setMomentHistory([{fen: current.fenBefore, lastMove: null}]);
+    setHistoryCursor(0);
     setStatus('prompt');
     setTriedSan(null);
     setShowPieceHint(false);
@@ -79,7 +114,7 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
   }, [current?.id]);
 
   const handleMove = (from: string, to: string, promotion?: PieceType) => {
-    if (!current || status === 'solved' || status === 'revealed') return false;
+    if (!current || !isAtStartPosition) return false;
     const sim = new Chess(current.fenBefore);
     const mv = sim.move({from, to, promotion});
     if (!mv) return false;
@@ -92,7 +127,13 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
 
     if (isBest) {
       soundFX.playSuccess();
-      setBoardFen(sim.fen());
+      const followUp =
+        current.bestLineUci && current.bestLineUci[0] === uci
+          ? current.bestLineUci
+          : [uci, ...(current.bestLineUci?.slice(1) ?? [])];
+      const snaps = buildLineHistory(current.fenBefore, followUp);
+      setMomentHistory(snaps);
+      setHistoryCursor(Math.min(1, snaps.length - 1));
       setTriedSan(mv.san);
       setStatus('solved');
       onMasterMoment(current.id);
@@ -107,18 +148,28 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
 
   const handleRevealSolution = () => {
     if (!current) return;
-    const sim = new Chess(current.fenBefore);
-    try {
-      sim.move({
-        from: current.bestMoveUci.slice(0, 2),
-        to: current.bestMoveUci.slice(2, 4),
-        promotion: (current.bestMoveUci.slice(4, 5) || undefined) as PieceType | undefined,
-      });
-      setBoardFen(sim.fen());
-      setStatus('revealed');
-    } catch {
-      setStatus('revealed');
+    const uciLine =
+      current.bestLineUci && current.bestLineUci.length > 0
+        ? current.bestLineUci
+        : [current.bestMoveUci];
+    const snaps = buildLineHistory(current.fenBefore, uciLine);
+    setMomentHistory(snaps);
+    setHistoryCursor(Math.min(1, snaps.length - 1));
+    setStatus('revealed');
+  };
+
+  const handleMomentStepBack = () => {
+    if (historyCursor <= 0) return;
+    const nextCursor = historyCursor - 1;
+    setHistoryCursor(nextCursor);
+    if (nextCursor === 0 && status === 'wrong') {
+      setStatus('prompt');
     }
+  };
+
+  const handleMomentStepForward = () => {
+    if (historyCursor >= momentHistory.length - 1) return;
+    setHistoryCursor(historyCursor + 1);
   };
 
   const handleAskCoachHint = async () => {
@@ -153,8 +204,8 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
   };
 
   const arrows = useMemo<BoardArrow[]>(() => {
-    if (!current) return [];
-    if (status === 'solved' || status === 'revealed') {
+    if (!current || isAtStartPosition) return [];
+    if (historyCursor === 1 && (status === 'solved' || status === 'revealed')) {
       return [
         {
           from: current.bestMoveUci.slice(0, 2),
@@ -164,15 +215,15 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
       ];
     }
     return [];
-  }, [current, status]);
+  }, [current, isAtStartPosition, historyCursor, status]);
 
   const moveBadge = useMemo<BoardMoveBadge | null>(() => {
-    if (!current) return null;
-    if (status === 'solved' || status === 'revealed') {
+    if (!current || isAtStartPosition) return null;
+    if (historyCursor === 1 && (status === 'solved' || status === 'revealed')) {
       return {square: current.bestMoveUci.slice(2, 4), classification: 'best'};
     }
     return null;
-  }, [current, status]);
+  }, [current, isAtStartPosition, historyCursor, status]);
 
   if (moments.length === 0 || !current) {
     return (
@@ -226,245 +277,209 @@ export const CriticalMomentsView: React.FC<CriticalMomentsViewProps> = ({
     );
   }
 
-  const meta = MOVE_BADGE_META[current.classification];
   const isMastered = masteredSet.has(current.id);
   const opponentColor = current.playerColor === 'w' ? 'b' : 'w';
 
+  const bubbleTone: CoachBubbleTone =
+    status === 'solved'
+      ? 'success'
+      : status === 'wrong'
+        ? 'error'
+        : status === 'revealed' || coachHint
+          ? 'info'
+          : 'neutral';
+
+  const bubbleHeadline =
+    status === 'solved'
+      ? `Bravo ! ${triedSan} était le meilleur coup`
+      : status === 'revealed'
+        ? `Solution : ${current.bestMoveSan}`
+        : `${PHASE_LABEL[current.phase]} · Coup ${Math.ceil(current.ply / 2)}`;
+
+  const bubbleMessage =
+    status === 'solved'
+      ? current.bestLineSan && current.bestLineSan.length > 0
+        ? `Variante : ${current.bestLineSan.join(' ')}`
+        : 'Excellent réflexe tactique ! Passez au moment suivant.'
+      : status === 'revealed'
+        ? current.bestLineSan && current.bestLineSan.length > 0
+          ? `Suite principale : ${current.bestLineSan.join(' ')}`
+          : `Le coup optimal Stockfish était ${current.bestMoveSan}.`
+        : status === 'wrong'
+          ? `${triedSan} n’est pas optimal ici. Essayez encore ou utilisez Indice.`
+          : coachHint
+            ? coachHint
+            : `Vous aviez joué ${current.playedSan} (-${(current.cpLoss / 100).toFixed(1)}). Trouvez le meilleur coup Stockfish !`;
+
   return (
-    <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-4 px-3 py-4 pb-24 sm:px-6 lg:pb-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] lg:h-screen">
+      {/* Compact 1-Line Top Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => onNavigate('profile')}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
-            aria-label="Retour au tableau de bord"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast"
+            aria-label="Retour au profil"
           >
             <ArrowLeft className="h-4 w-4" />
+            <span>Profil</span>
           </button>
-          <div>
-            <h1 className="font-display text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
-              Rejouer mes moments critiques
-            </h1>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Position {index + 1}/{moments.length} ·{' '}
-              <span className="font-mono-num text-[var(--accent)] font-semibold">
-                {masteredCount}/{moments.length} maîtrisé{masteredCount > 1 ? 's' : ''}
-              </span>
-            </p>
-          </div>
+          <span className="truncate font-display text-sm font-bold text-[var(--text-primary)]">
+            Moments critiques
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 text-xs">
+          <div className="flex items-center rounded-md bg-[var(--bg-elevated)]">
+            <button
+              type="button"
+              disabled={index <= 0}
+              onClick={() => setIndex((i) => Math.max(0, i - 1))}
+              aria-label="Moment précédent"
+              className="flex h-7 w-7 items-center justify-center rounded-l-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="px-1 font-mono-num text-[11px] font-semibold text-[var(--text-secondary)]">
+              {index + 1}/{moments.length}
+            </span>
+            <button
+              type="button"
+              disabled={index >= moments.length - 1}
+              onClick={() => setIndex((i) => Math.min(moments.length - 1, i + 1))}
+              aria-label="Moment suivant"
+              className="flex h-7 w-7 items-center justify-center rounded-r-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-1 font-mono-num text-[11px] font-bold text-[var(--accent)]">
+            <CheckCircle2 className="h-3 w-3" />
+            {masteredCount}/{moments.length}
+          </span>
+        </div>
+      </header>
+
+      {/* Top Coach Bubble */}
+      <CoachBubbleTop
+        headline={bubbleHeadline}
+        message={hintError ? `${bubbleMessage} (${hintError})` : bubbleMessage}
+        tone={bubbleTone}
+        classification={status === 'solved' ? 'best' : current.classification}
+        stepLabel={isMastered ? 'Maîtrisé' : undefined}
+        loading={loadingHint}
+      />
+
+      {/* Center Stage: Opponent Bar + 100%-Visible Board + Player Bar */}
+      <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+        <div className="flex w-[min(95vw,calc(100dvh-264px),550px)] flex-col gap-1.5">
+          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs">
+            <span className="truncate font-semibold text-[var(--text-primary)]">
+              {current.opponentName} ({current.opponentElo})
+            </span>
+            <CapturedPiecesBar fen={boardFen} capturedBy={opponentColor} />
+          </div>
+
+          <ChessBoard2D
+            fen={boardFen}
+            orientation={current.playerColor}
+            interactive={isAtStartPosition}
+            allowedColor={current.playerColor}
+            lastMove={boardLastMove}
+            arrows={arrows}
+            moveBadge={moveBadge}
+            highlightSquare={
+              showPieceHint && isAtStartPosition ? current.bestMoveUci.slice(0, 2) : null
+            }
+            showCoordinates={settings.showCoordinates}
+            autoPromoteQueen={settings.autoPromoteQueen}
+            animationsEnabled={settings.animationsEnabled}
+            onMove={handleMove}
+          />
+
+          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs">
+            <span className="font-semibold text-[var(--text-primary)]">
+              Vous ({current.playerColor === 'w' ? 'Blancs' : 'Noirs'})
+            </span>
+            <CapturedPiecesBar fen={boardFen} capturedBy={current.playerColor} />
+          </div>
+        </div>
+      </main>
+
+      {/* Fixed Bottom Action Bar (5 tactile buttons: Indice | Solution | < | > | Moment suiv.) */}
+      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto grid w-full max-w-[640px] grid-cols-5 gap-1">
           <button
             type="button"
-            disabled={index <= 0}
-            onClick={() => setIndex((i) => Math.max(0, i - 1))}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-35"
+            onClick={handleAskCoachHint}
+            disabled={loadingHint || !isAtStartPosition}
+            className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Précédent
+            {loadingHint ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+            ) : (
+              <Lightbulb className="h-4 w-4 text-amber-400" />
+            )}
+            <span>Indice</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleRevealSolution}
+            disabled={status === 'solved' || status === 'revealed'}
+            className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <Eye className="h-4 w-4 text-sky-400" />
+            <span>Solution</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleMomentStepBack}
+            disabled={historyCursor <= 0}
+            aria-label="Coup précédent"
+            title="Revenir en arrière pour revoir ou rejouer le coup"
+            className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>Préc.</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleMomentStepForward}
+            disabled={historyCursor >= momentHistory.length - 1}
+            aria-label="Coup suivant"
+            title="Avancer dans la suite optimale"
+            className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <ChevronRight className="h-4 w-4" />
+            <span>Suiv.</span>
+          </button>
+
           <button
             type="button"
             disabled={index >= moments.length - 1}
             onClick={() => setIndex((i) => Math.min(moments.length - 1, i + 1))}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-35"
+            title="Passer au moment critique suivant"
+            className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition-fast disabled:opacity-35"
+            style={{
+              backgroundColor:
+                status === 'solved' || status === 'revealed'
+                  ? 'var(--accent)'
+                  : 'var(--bg-elevated)',
+              color:
+                status === 'solved' || status === 'revealed'
+                  ? 'var(--accent-contrast)'
+                  : 'var(--text-primary)',
+            }}
           >
-            Suivant
-            <ArrowRight className="h-3.5 w-3.5" />
+            <SkipForward className="h-4 w-4" />
+            <span className="truncate">Moment suiv.</span>
           </button>
         </div>
-      </div>
-
-      {/* Main Layout */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_390px]">
-        {/* Board Column */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="w-full max-w-[min(96vw,600px)] space-y-2">
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
-              <span className="font-semibold text-[var(--text-primary)]">
-                {current.opponentName} ({current.opponentElo})
-              </span>
-              <CapturedPiecesBar fen={boardFen} capturedBy={opponentColor} />
-            </div>
-
-            <ChessBoard2D
-              fen={boardFen}
-              orientation={current.playerColor}
-              interactive={status === 'prompt' || status === 'wrong'}
-              allowedColor={current.playerColor}
-              arrows={arrows}
-              moveBadge={moveBadge}
-              highlightSquare={showPieceHint && status !== 'solved' ? current.bestMoveUci.slice(0, 2) : null}
-              showCoordinates={settings.showCoordinates}
-              autoPromoteQueen={settings.autoPromoteQueen}
-              animationsEnabled={settings.animationsEnabled}
-              onMove={handleMove}
-            />
-
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
-              <span className="font-semibold text-[var(--text-primary)]">
-                Vous ({current.playerColor === 'w' ? 'Blancs' : 'Noirs'}) · Trait à vous
-              </span>
-              <CapturedPiecesBar fen={boardFen} capturedBy={current.playerColor} />
-            </div>
-          </div>
-        </div>
-
-        {/* Coaching & Context Side Panel */}
-        <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="space-y-4">
-            {/* Moment Context */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold" style={{color: meta.textColor}}>
-                  <span
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-extrabold"
-                    style={{backgroundColor: meta.bg, color: meta.fg}}
-                  >
-                    {meta.symbol}
-                  </span>
-                  {meta.label} · {PHASE_LABEL[current.phase]}
-                </span>
-                {isMastered && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--accent)]">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Maîtrisé
-                  </span>
-                )}
-              </div>
-
-              <p className="mt-2 text-sm font-bold text-[var(--text-primary)]">
-                Contre {current.opponentName} · Coup {Math.ceil(current.ply / 2)}
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                Dans la partie, vous aviez joué{' '}
-                <strong className="font-mono-num text-red-400">{current.playedSan}</strong>{' '}
-                (perte de <span className="font-mono-num">{(current.cpLoss / 100).toFixed(1)}</span> pion).
-                Trouvez maintenant le meilleur coup recommandé par Stockfish !
-              </p>
-            </div>
-
-            {/* Interactive Status Feedback */}
-            {status === 'wrong' && (
-              <div className="rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-300">
-                <strong>{triedSan}</strong> n’est pas le coup optimal ici. Essayez encore ou demandez un indice au Coach !
-              </div>
-            )}
-
-            {status === 'solved' && (
-              <div className="rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] p-3.5 text-xs">
-                <p className="flex items-center gap-1.5 font-bold text-[var(--accent)]">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Bravo ! {triedSan} était le meilleur coup Stockfish !
-                </p>
-                {current.bestLineSan && current.bestLineSan.length > 0 && (
-                  <p className="mt-1.5 font-mono-num text-[11px] text-[var(--text-secondary)]">
-                    Variante : {current.bestLineSan.join(' ')}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {status === 'revealed' && (
-              <div className="rounded-xl border border-sky-400/40 bg-sky-500/10 p-3.5 text-xs">
-                <p className="font-bold text-sky-400">
-                  Solution Stockfish : <span className="font-mono-num">{current.bestMoveSan}</span>
-                </p>
-                {current.bestLineSan && current.bestLineSan.length > 0 && (
-                  <p className="mt-1.5 font-mono-num text-[11px] text-[var(--text-secondary)]">
-                    Suite principale : {current.bestLineSan.join(' ')}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Coach Hint Box */}
-            {coachHint && (
-              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-xs">
-                <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--accent)]">
-                  <GraduationCap className="h-4 w-4" />
-                  Indice du Coach
-                </div>
-                <p className="leading-relaxed text-[var(--text-secondary)]">{coachHint}</p>
-              </div>
-            )}
-
-            {hintError && (
-              <p className="flex items-center gap-1.5 text-[11px] text-amber-400">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                {hintError}
-              </p>
-            )}
-          </div>
-
-          {/* Action Buttons */}
-          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-            {status === 'prompt' || status === 'wrong' ? (
-              <>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowPieceHint(true)}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
-                    Pièce à jouer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleAskCoachHint}
-                    disabled={loadingHint}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent)] disabled:opacity-50"
-                  >
-                    {loadingHint ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                    Indice Coach IA
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRevealSolution}
-                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  Voir la solution Stockfish
-                </button>
-              </>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBoardFen(current.fenBefore);
-                    setStatus('prompt');
-                    setTriedSan(null);
-                  }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Refaire
-                </button>
-                <button
-                  type="button"
-                  disabled={index >= moments.length - 1}
-                  onClick={() => setIndex((i) => Math.min(moments.length - 1, i + 1))}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl text-xs font-bold disabled:opacity-40"
-                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                >
-                  Moment suivant
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      </footer>
     </div>
   );
 };

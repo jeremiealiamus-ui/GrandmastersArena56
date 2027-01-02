@@ -46,6 +46,7 @@ import {classifyMovePhase} from '../utils/progression';
 import {soundFX} from '../utils/sound';
 import {CapturedPiecesBar} from './CapturedPiecesBar';
 import {ChessBoard2D} from './ChessBoard2D';
+import {CoachBubbleTop, type CoachBubbleTone} from './CoachBubbleTop';
 import {EvalBar} from './EvalBar';
 
 interface PostGameReviewProps {
@@ -82,6 +83,7 @@ export const PostGameReview: React.FC<PostGameReviewProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatArrows, setChatArrows] = useState<BoardArrow[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Chess.com Interactive "Retry Mistake" state
   const [retryMode, setRetryMode] = useState<{
@@ -596,815 +598,796 @@ export const PostGameReview: React.FC<PostGameReviewProps> = ({
     ? MOVE_BADGE_META[currentMove.classification]
     : null;
 
+  const coachBubbleTone: CoachBubbleTone = retryMode.active
+    ? retryMode.status === 'success'
+      ? 'success'
+      : retryMode.status === 'wrong'
+        ? 'error'
+        : 'info'
+    : showLineState?.active
+      ? 'info'
+      : currentMove?.classification === 'blunder' || currentMove?.classification === 'mistake'
+        ? 'error'
+        : currentMove?.classification === 'brilliant' || currentMove?.classification === 'best'
+          ? 'success'
+          : 'neutral';
+
+  const coachBubbleHeadline = retryMode.active
+    ? 'Mode Réessayer'
+    : showLineState?.active
+      ? 'Suite conseillée'
+      : currentMove?.aiComment?.headline ||
+        currentMove?.aiComment?.title ||
+        (currentMove
+          ? `${Math.ceil(currentMove.ply / 2)}.${currentMove.color === 'b' ? '..' : ''} ${currentMove.san}`
+          : 'Position de départ');
+
+  const coachBubbleMessage = retryMode.active
+    ? retryMode.status === 'success'
+      ? `Bravo ! ${currentMove?.bestMoveSan} était le coup optimal.`
+      : retryMode.status === 'wrong'
+        ? `${retryMode.triedSan} n’est pas optimal. Essayez un autre coup ou demandez un indice.`
+        : `Trouvez un meilleur coup que ${currentMove?.san} sur l’échiquier.`
+    : showLineState?.active
+      ? showLineState.loading
+        ? 'Calcul de la suite optimale…'
+        : `Ligne Stockfish : ${showLineState.movesSan.join(' ')}`
+      : currentMove?.aiComment
+        ? `${currentMove.aiComment.explanation || currentMove.aiComment.comment} ${currentMove.aiComment.takeaway || ''}`.trim()
+        : currentMove?.localComment ||
+          (analyzing
+            ? `Analyse Stockfish WASM en cours (${progressPct}%)…`
+            : 'Utilisez < et > pour parcourir la partie coup par coup.');
+
+  const playerAcc =
+    analysis &&
+    (localGame.playerColor === 'w' ? analysis.whiteAccuracy : analysis.blackAccuracy);
+
   return (
-    <div className="mx-auto flex w-full max-w-[1380px] flex-col gap-3 px-2 py-2 pb-24 sm:px-4 lg:h-[calc(100vh-16px)] lg:pb-3">
-      {/* Header Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
+    <div className="flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] lg:h-screen">
+      {/* Compact 1-Line Top Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast"
           >
             <ArrowLeft className="h-4 w-4" />
-            Parties
+            <span>Parties</span>
           </button>
-          <div>
-            <h1 className="font-display text-sm font-bold text-[var(--text-primary)] sm:text-base">
-              Bilan de la partie (Game Review) · vs {localGame.opponentName} ({localGame.opponentElo})
-            </h1>
-            <p className="text-[11px] text-[var(--text-secondary)]">
-              {localGame.result === 'win' ? 'Victoire' : localGame.result === 'loss' ? 'Défaite' : 'Nulle'} · {localGame.termination} · {localGame.moves.length} demi-coups
-            </p>
+          <div className="min-w-0 truncate text-xs text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">
+              vs {localGame.opponentName}
+            </span>
+            {analyzing ? (
+              <span className="ml-1.5 font-mono-num text-[11px] font-bold text-[var(--accent)]">
+                {progressPct}%
+              </span>
+            ) : typeof playerAcc === 'number' ? (
+              <span className="ml-1.5 font-mono-num text-[11px] font-bold text-[var(--accent)]">
+                {playerAcc}%
+              </span>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>Bilan / Q&R</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Top Coach Bubble (3-4 lines max, never clips board) */}
+      <CoachBubbleTop
+        headline={coachBubbleHeadline}
+        message={aiError || coachBubbleMessage}
+        tone={aiError ? 'warning' : coachBubbleTone}
+        classification={retryMode.active ? null : currentMove?.classification ?? null}
+        stepLabel={`${ply}/${localGame.moves.length}`}
+        loading={analyzing || loadingMoveAI}
+        moreLabel="Détails"
+        onOpenMore={() => setDrawerOpen(true)}
+        rightAction={
+          retryMode.active ? (
+            <div className="flex items-center gap-1">
+              {retryMode.status !== 'success' && (
+                <button
+                  type="button"
+                  onClick={() => setRetryMode((r) => ({...r, showHint: true}))}
+                  className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)]"
+                >
+                  Indice
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRetryMode({active: false, status: 'prompt'})}
+                aria-label="Quitter Réessayer"
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : showLineState?.active ? (
+            <button
+              type="button"
+              onClick={() => setShowLineState(null)}
+              className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-bold text-sky-400"
+            >
+              Retour
+            </button>
+          ) : undefined
+        }
+      />
+
+      {/* Center Stage: Opponent Captured + Thin EvalBar + 100%-Visible Board + Player Captured */}
+      <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+        <div className="flex w-[min(95vw,calc(100dvh-276px),540px)] flex-col gap-1.5">
+          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+              {localGame.opponentName} ({localGame.opponentElo})
+            </span>
+            <CapturedPiecesBar
+              fen={displayedFen}
+              capturedBy={localGame.playerColor === 'w' ? 'b' : 'w'}
+            />
+          </div>
+
+          <EvalBar evalCp={currentEval} orientation={localGame.playerColor} horizontal />
+
+          <ChessBoard2D
+            fen={displayedFen}
+            orientation={localGame.playerColor}
+            interactive={retryMode.active && retryMode.status !== 'success'}
+            allowedColor={currentMove?.color ?? localGame.playerColor}
+            lastMove={displayedLastMove}
+            moveBadge={displayedBadge}
+            arrows={reviewArrows}
+            showCoordinates={settings.showCoordinates}
+            animationsEnabled={settings.animationsEnabled}
+            onMove={handleRetryBoardMove}
+          />
+
+          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              Vous ({localGame.playerColor === 'w' ? 'Blancs' : 'Noirs'})
+            </span>
+            <CapturedPiecesBar fen={displayedFen} capturedBy={localGame.playerColor} />
+          </div>
+        </div>
+      </main>
+
+      {/* Fixed Bottom Action Bar (1 line, 1 tap) */}
+      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto grid w-full max-w-[640px] grid-cols-6 gap-1">
           <button
             type="button"
             onClick={() => setShowArrows((v) => !v)}
-            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-fast whitespace-nowrap ${
+            className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-semibold transition-fast ${
               showArrows
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                ? 'border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <ArrowUpRight className="h-3.5 w-3.5" />
-            Flèches : {showArrows ? 'ON' : 'OFF'}
+            <ArrowUpRight className="h-4 w-4" />
+            <span>Flèches</span>
           </button>
+
           <button
             type="button"
-            onClick={handleCopyPgn}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
+            onClick={handleShowMoves}
+            disabled={!currentMove}
+            className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-semibold transition-fast disabled:opacity-35 ${
+              showLineState?.active
+                ? 'bg-sky-500/15 text-sky-400'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
           >
-            {copiedPgn ? <Check className="h-3.5 w-3.5 text-[var(--accent)]" /> : <Copy className="h-3.5 w-3.5" />}
-            PGN
+            <Eye className="h-4 w-4 text-sky-400" />
+            <span>Afficher</span>
           </button>
+
           <button
             type="button"
-            onClick={handleDownloadPgn}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
+            onClick={handleRequestMoveAI}
+            disabled={!currentMove || loadingMoveAI}
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
           >
-            <Download className="h-3.5 w-3.5" />
-            Exporter
-          </button>
-        </div>
-      </div>
-
-      {/* Loading Progress Banner */}
-      {analyzing && (
-        <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-              Analyse Stockfish WASM en cours (évaluations, variantes PV, précision)…
-            </span>
-            <span className="font-mono-num font-bold text-[var(--accent)]">{progressPct}%</span>
-          </div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-            <div
-              className="h-full transition-all duration-150"
-              style={{width: `${progressPct}%`, backgroundColor: 'var(--accent)'}}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Main Split */}
-      <div className="grid flex-1 grid-cols-1 gap-3 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_440px]">
-        {/* Left: Board + Interactive Modes Banner + Stepper + Graph */}
-        <div className="flex flex-col items-center gap-2 lg:min-h-0 lg:justify-center">
-          <div className="flex w-full max-w-[min(96vw,600px)] flex-col gap-2 lg:max-w-[min(68vh,620px)]">
-            {/* Active Interactive Mode Strip (Retry / Show Moves) */}
-            {retryMode.active && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-3 py-2 text-xs">
-                <span className="font-semibold text-[var(--text-primary)]">
-                  {retryMode.status === 'success'
-                    ? `Bravo ! ${currentMove?.bestMoveSan} était le coup optimal.`
-                    : retryMode.status === 'wrong'
-                      ? `${retryMode.triedSan} n’est pas optimal. Essayez un autre coup !`
-                      : `Mode Réessayer : trouvez un meilleur coup que ${currentMove?.san} !`}
-                </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {retryMode.status !== 'success' && (
-                    <button
-                      type="button"
-                      onClick={() => setRetryMode((r) => ({...r, showHint: true}))}
-                      className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 font-semibold text-[var(--accent)]"
-                    >
-                      Indice
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setRetryMode({active: false, status: 'prompt'})}
-                    className="rounded-lg bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    aria-label="Quitter Réessayer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
+            {loadingMoveAI ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
             )}
+            <span>Meilleur</span>
+          </button>
 
-            {showLineState?.active && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/45 bg-sky-500/12 px-3 py-2 text-xs">
-                <div className="min-w-0 truncate">
-                  <span className="font-semibold text-sky-400">Suite conseillée : </span>
-                  <span className="font-mono-num text-[var(--text-primary)]">
-                    {showLineState.loading
-                      ? 'Calcul…'
-                      : showLineState.movesSan.join(' ')}
-                  </span>
-                </div>
+          <button
+            type="button"
+            onClick={handleStartRetry}
+            disabled={!isSuboptimalMove}
+            className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-semibold transition-fast disabled:opacity-35 ${
+              retryMode.active
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            {retryMode.status === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 text-[var(--accent)]" />
+            ) : (
+              <RotateCcw className="h-4 w-4 text-[var(--accent)]" />
+            )}
+            <span>Réessayer</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsAutoPlaying(false);
+              setPly((p) => Math.max(0, p - 1));
+            }}
+            disabled={ply <= 0}
+            aria-label="Coup précédent"
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>Préc.</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsAutoPlaying(false);
+              setPly((p) => Math.min(localGame.moves.length, p + 1));
+            }}
+            disabled={ply >= localGame.moves.length}
+            aria-label="Coup suivant"
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition-fast disabled:opacity-35"
+            style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+          >
+            <ChevronRight className="h-4 w-4" />
+            <span>Suiv.</span>
+          </button>
+        </div>
+      </footer>
+
+      {/* Full Analysis / Eval Graph / Moments / Moves / Coach Q&R / Summary Modal Drawer */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <div
+            className="flex h-[85dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="h-4 w-4 text-[var(--accent)]" />
+                <span className="font-display text-sm font-bold text-[var(--text-primary)]">
+                  Analyse & Coach IA
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setShowLineState(null)}
-                  className="shrink-0 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 font-semibold text-[var(--text-primary)]"
+                  onClick={() => {
+                    if (ply >= localGame.moves.length) setPly(0);
+                    setIsAutoPlaying((v) => !v);
+                    setDrawerOpen(false);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-primary)]"
                 >
-                  Revenir à la partie
+                  {isAutoPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  <span>Auto</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={handleCopyPgn}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)]"
+                >
+                  {copiedPgn ? <Check className="h-3.5 w-3.5 text-[var(--accent)]" /> : <Copy className="h-3.5 w-3.5" />}
+                  PGN
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadPgn}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                  title="Exporter PGN"
+                  aria-label="Exporter PGN"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Fermer"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {analysis && (
+              <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+                    <div>
+                      <p className="text-[10px] text-[var(--text-muted)]">Blancs</p>
+                      <p className="font-mono-num text-base font-extrabold text-[var(--text-primary)]">
+                        {analysis.whiteAccuracy}%
+                      </p>
+                    </div>
+                    {typeof analysis.whiteGameRating === 'number' && (
+                      <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
+                        ~{analysis.whiteGameRating}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+                    <div>
+                      <p className="text-[10px] text-[var(--text-muted)]">Noirs</p>
+                      <p className="font-mono-num text-base font-extrabold text-[var(--text-primary)]">
+                        {analysis.blackAccuracy}%
+                      </p>
+                    </div>
+                    {typeof analysis.blackGameRating === 'number' && (
+                      <span className="font-mono-num text-xs font-bold text-[var(--accent)]">
+                        ~{analysis.blackGameRating}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {evalGraphPoints.length > 1 && (
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className="h-12 w-full cursor-pointer rounded-lg bg-[var(--bg-surface)]"
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      const targetPly = Math.max(1, Math.round(pct * localGame.moves.length));
+                      setIsAutoPlaying(false);
+                      setPly(targetPly);
+                      setDrawerOpen(false);
+                    }}
+                  >
+                    <line x1="0" y1="50" x2="100" y2="50" stroke="var(--border-strong)" strokeWidth="0.8" />
+                    <polyline
+                      fill="none"
+                      stroke="var(--accent)"
+                      strokeWidth="2"
+                      points={`0,50 ${evalGraphPoints.map((p) => `${p.x},${p.y}`).join(' ')}`}
+                    />
+                    {ply > 0 && evalGraphPoints[ply - 1] && (
+                      <line
+                        x1={evalGraphPoints[ply - 1].x}
+                        y1="0"
+                        x2={evalGraphPoints[ply - 1].x}
+                        y2="100"
+                        stroke="var(--text-primary)"
+                        strokeWidth="1"
+                        strokeDasharray="2 2"
+                      />
+                    )}
+                  </svg>
+                )}
               </div>
             )}
 
-            {/* Top Opponent Captured Pieces */}
-            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                {localGame.opponentName} ({localGame.opponentElo})
-              </span>
-              <CapturedPiecesBar
-                fen={displayedFen}
-                capturedBy={localGame.playerColor === 'w' ? 'b' : 'w'}
-              />
-            </div>
-
-            <div className="lg:hidden">
-              <EvalBar evalCp={currentEval} orientation={localGame.playerColor} horizontal />
-            </div>
-
-            <div className="flex items-stretch gap-2">
-              <div className="hidden lg:flex">
-                <EvalBar evalCp={currentEval} orientation={localGame.playerColor} />
-              </div>
-              <div className="flex-1">
-                <ChessBoard2D
-                  fen={displayedFen}
-                  orientation={localGame.playerColor}
-                  interactive={retryMode.active && retryMode.status !== 'success'}
-                  allowedColor={currentMove?.color ?? localGame.playerColor}
-                  lastMove={displayedLastMove}
-                  moveBadge={displayedBadge}
-                  arrows={reviewArrows}
-                  showCoordinates={settings.showCoordinates}
-                  animationsEnabled={settings.animationsEnabled}
-                  onMove={handleRetryBoardMove}
-                />
-              </div>
-            </div>
-
-            {/* Bottom Player Captured Pieces */}
-            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                Vous ({localGame.playerColor === 'w' ? 'Blancs' : 'Noirs'})
-              </span>
-              <CapturedPiecesBar fen={displayedFen} capturedBy={localGame.playerColor} />
-            </div>
-
-            {/* Playback Stepper Controls */}
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-xs">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
                     setIsAutoPlaying(false);
                     setPly(0);
+                    setDrawerOpen(false);
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                   aria-label="Début"
                 >
-                  <ChevronFirst className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAutoPlaying(false);
-                    setPly((p) => Math.max(0, p - 1));
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  aria-label="Précédent"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (ply >= localGame.moves.length) setPly(0);
-                    setIsAutoPlaying((v) => !v);
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] transition-fast"
-                  aria-label={isAutoPlaying ? 'Mettre en pause' : 'Lecture automatique'}
-                >
-                  {isAutoPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAutoPlaying(false);
-                    setPly((p) => Math.min(localGame.moves.length, p + 1));
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  aria-label="Suivant"
-                >
-                  <ChevronRight className="h-4 w-4" />
+                  <ChevronFirst className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setIsAutoPlaying(false);
                     setPly(localGame.moves.length);
+                    setDrawerOpen(false);
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                   aria-label="Fin"
                 >
-                  <ChevronLast className="h-4 w-4" />
+                  <ChevronLast className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="font-mono-num text-xs text-[var(--text-secondary)]">
-                Coup <strong className="text-[var(--text-primary)]">{ply}</strong> / {localGame.moves.length}
-              </div>
+              <span className="font-mono-num text-[11px] text-[var(--text-secondary)]">
+                Coup {ply}/{localGame.moves.length}
+                {currentBadgeMeta ? ` · ${currentBadgeMeta.label}` : ''}
+              </span>
             </div>
 
-            {/* Interactive SVG Advantage Graph */}
-            {evalGraphPoints.length > 1 && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-                <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                  <span>
-                    Courbe d’avantage {analysis?.engineSource === 'stockfish' ? '· Stockfish WASM' : ''} (cliquez un coup)
-                  </span>
-                  <span className="font-mono-num font-semibold text-[var(--text-primary)]">
-                    {typeof currentMove?.mateAfter === 'number'
-                      ? `${currentMove.mateAfter > 0 ? 'M' : '-M'}${Math.abs(currentMove.mateAfter)}`
-                      : currentEval >= 0
-                        ? `+${(currentEval / 100).toFixed(1)}`
-                        : (currentEval / 100).toFixed(1)}
-                  </span>
-                </div>
-                <svg
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  className="h-14 w-full cursor-pointer rounded bg-[var(--bg-elevated)]"
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                    const targetPly = Math.max(1, Math.round(pct * localGame.moves.length));
-                    setIsAutoPlaying(false);
-                    setPly(targetPly);
-                  }}
-                >
-                  <line x1="0" y1="50" x2="100" y2="50" stroke="var(--border-strong)" strokeWidth="0.8" />
-                  <polyline
-                    fill="none"
-                    stroke="var(--accent)"
-                    strokeWidth="2"
-                    points={`0,50 ${evalGraphPoints.map((p) => `${p.x},${p.y}`).join(' ')}`}
-                  />
-                  {ply > 0 && evalGraphPoints[ply - 1] && (
-                    <line
-                      x1={evalGraphPoints[ply - 1].x}
-                      y1="0"
-                      x2={evalGraphPoints[ply - 1].x}
-                      y2="100"
-                      stroke="var(--text-primary)"
-                      strokeWidth="1"
-                      strokeDasharray="2 2"
-                    />
-                  )}
-                </svg>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right: Chess.com Game Review Panel (Game Rating + Coach Bubble + Tabs) */}
-        <div className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:min-h-0">
-          {/* Accuracy + Game Rating Header (Chess.com Signature) */}
-          {analysis && (
-            <div className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 p-3">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                  <span>Blancs</span>
-                  {typeof analysis.whiteGameRating === 'number' && (
-                    <span className="font-mono-num font-bold text-[var(--accent)]">
-                      ~{analysis.whiteGameRating} Elo
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 font-mono-num text-xl font-extrabold text-[var(--text-primary)]">
-                  {analysis.whiteAccuracy}%
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                  <span>Noirs</span>
-                  {typeof analysis.blackGameRating === 'number' && (
-                    <span className="font-mono-num font-bold text-[var(--accent)]">
-                      ~{analysis.blackGameRating} Elo
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 font-mono-num text-xl font-extrabold text-[var(--text-primary)]">
-                  {analysis.blackAccuracy}%
-                </p>
-              </div>
+            <div className="grid grid-cols-4 gap-1 border-b border-[var(--border-subtle)] p-1.5">
+              <button
+                type="button"
+                onClick={() => setTab('moments')}
+                className={`min-h-[36px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
+                  tab === 'moments'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                Clés ({analysis?.keyMoments.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('moves')}
+                className={`min-h-[36px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
+                  tab === 'moves'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                Coups
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('chat')}
+                className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg px-1 text-[11px] font-semibold transition-fast ${
+                  tab === 'chat'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <MessageSquare className="h-3 w-3" />
+                Q&R
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('summary')}
+                className={`min-h-[36px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
+                  tab === 'summary'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                Bilan
+              </button>
             </div>
-          )}
 
-          {/* Chess.com Coach Avatar Speech Bubble */}
-          {currentMove && (
-            <div className="border-b border-[var(--border-subtle)] p-3.5">
-              <div className="flex items-start gap-3">
-                {/* Coach Avatar */}
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]"
-                  title="Coach Grandmaster Arena"
-                >
-                  <GraduationCap className="h-5 w-5" />
-                </div>
-
-                {/* Speech Bubble */}
-                <div className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {currentBadgeMeta && (
-                        <span
-                          className="inline-flex h-5 w-5 items-center justify-center rounded-full font-display text-[10px] font-extrabold"
-                          style={{backgroundColor: currentBadgeMeta.bg, color: currentBadgeMeta.fg}}
-                        >
-                          {currentBadgeMeta.symbol}
-                        </span>
-                      )}
-                      <span className="font-mono-num text-sm font-bold text-[var(--text-primary)]">
-                        {Math.ceil(currentMove.ply / 2)}.{currentMove.color === 'b' ? '..' : ''}{' '}
-                        {currentMove.san}
-                      </span>
-                      {currentBadgeMeta && (
-                        <span className="text-xs font-bold" style={{color: currentBadgeMeta.textColor}}>
-                          {currentBadgeMeta.label}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {currentMove.aiComment ? (
-                    <div className="mt-2 space-y-1.5 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <p className="font-semibold text-[var(--text-primary)]">
-                          {currentMove.aiComment.headline || currentMove.aiComment.title}
-                        </p>
-                        {currentMove.aiComment.concept && (
-                          <span className="rounded bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent)] border border-[var(--border-subtle)]">
-                            {currentMove.aiComment.concept}
-                          </span>
-                        )}
-                      </div>
-                      <p className="leading-relaxed text-[var(--text-secondary)]">
-                        {currentMove.aiComment.explanation || currentMove.aiComment.comment}
-                      </p>
-                      {currentMove.aiComment.hint && (
-                        <p className="text-[var(--text-secondary)]">
-                          <strong className="text-sky-400">Indice : </strong>
-                          {currentMove.aiComment.hint}
-                        </p>
-                      )}
-                      <p className="text-[var(--text-secondary)]">
-                        <strong className="text-[var(--text-primary)]">Suite : </strong>
-                        {currentMove.aiComment.whyBetter}
-                      </p>
-                      <p className="text-[var(--accent)]">
-                        <strong>À retenir : </strong>
-                        {currentMove.aiComment.takeaway}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {currentMove.localComment || 'Analyse locale en attente.'}
-                    </p>
-                  )}
-
-                  {/* Interactive Review Action Strip: Retry + Show Moves + Gemini */}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                    {isSuboptimalMove && (
-                      <button
-                        type="button"
-                        onClick={handleStartRetry}
-                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-fast ${
-                          retryMode.active
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        {retryMode.status === 'success' ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        ) : (
-                          <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        )}
-                        Réessayer ce coup
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleShowMoves}
-                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-fast ${
-                        showLineState?.active
-                          ? 'border-sky-400 bg-sky-500/15 text-sky-400'
-                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-sky-400'
-                      }`}
-                    >
-                      <Eye className="h-3.5 w-3.5 text-sky-400" />
-                      Voir la suite
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleRequestMoveAI}
-                      disabled={loadingMoveAI}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-fast disabled:opacity-50"
-                      style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                    >
-                      {loadingMoveAI ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      Coach IA
-                    </button>
-                  </div>
-
-                  {aiError && (
-                    <p className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-400">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      {aiError}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Tabs (4 Tabs including Lot 2 Interactive Coach Q&A Chat) */}
-          <div className="grid grid-cols-4 border-b border-[var(--border-subtle)] p-1.5 gap-1">
-            <button
-              type="button"
-              onClick={() => setTab('moments')}
-              className={`min-h-[38px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
-                tab === 'moments'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              Clés ({analysis?.keyMoments.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('moves')}
-              className={`min-h-[38px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
-                tab === 'moves'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              Coups
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('chat')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-1 text-[11px] font-semibold transition-fast ${
-                tab === 'chat'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              Coach Q&R
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('summary')}
-              className={`min-h-[38px] rounded-lg px-1 text-[11px] font-semibold transition-fast ${
-                tab === 'summary'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              Bilan
-            </button>
-          </div>
-
-          {/* Tab Panel Content */}
-          <div className="flex-1 overflow-y-auto p-3.5">
-            {tab === 'moments' && (
-              <div className="space-y-2">
-                {!analysis || analysis.keyMoments.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-                    Aucun tournant majeur détecté — partie très équilibrée.
+            <div className="flex-1 overflow-y-auto p-3.5">
+              {currentMove?.aiComment && tab !== 'chat' && (
+                <div className="mb-3 space-y-1.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] p-3 text-xs">
+                  <p className="font-bold text-[var(--text-primary)]">
+                    {currentMove.aiComment.headline || currentMove.aiComment.title}
                   </p>
-                ) : (
-                  analysis.keyMoments.map((km, i) => {
-                    const isSelected = ply === km.ply;
-                    const Icon =
-                      km.type === 'brilliant'
-                        ? Award
-                        : km.type === 'blunder'
-                          ? TrendingDown
-                          : km.type === 'missed_opportunity'
-                            ? Target
-                            : Zap;
-                    const color =
-                      km.type === 'brilliant'
-                        ? '#2DD4BF'
-                        : km.type === 'blunder'
-                          ? '#EF4444'
-                          : km.type === 'missed_opportunity'
-                            ? '#F59E0B'
-                            : '#38BDF8';
-                    return (
-                      <button
-                        key={`${km.ply}-${i}`}
-                        type="button"
-                        onClick={() => setPly(km.ply)}
-                        className={`flex w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-fast ${
-                          isSelected
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 hover:bg-[var(--bg-elevated)]'
-                        }`}
-                      >
-                        <Icon className="mt-0.5 h-4 w-4 shrink-0" style={{color}} />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                            <span>{km.title}</span>
-                            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                              Coup {Math.ceil(km.ply / 2)}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                            {km.description}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            )}
+                  <p className="leading-relaxed text-[var(--text-secondary)]">
+                    {currentMove.aiComment.explanation || currentMove.aiComment.comment}
+                  </p>
+                  <p className="text-[var(--text-secondary)]">
+                    <strong className="text-[var(--text-primary)]">Suite : </strong>
+                    {currentMove.aiComment.whyBetter}
+                  </p>
+                  <p className="text-[var(--accent)]">
+                    <strong>À retenir : </strong>
+                    {currentMove.aiComment.takeaway}
+                  </p>
+                </div>
+              )}
 
-            {tab === 'moves' && (
-              <div className="space-y-1 font-mono-num text-xs">
-                {localGame.moves.map((m) => {
-                  const meta = m.classification ? MOVE_BADGE_META[m.classification] : null;
-                  return (
-                    <button
-                      key={m.ply}
-                      type="button"
-                      onClick={() => setPly(m.ply)}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left transition-fast ${
-                        ply === m.ply
-                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                          : 'hover:bg-[var(--bg-elevated)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="w-8 text-[var(--text-muted)]">
-                          {Math.ceil(m.ply / 2)}.{m.color === 'b' ? '..' : ''}
-                        </span>
-                        <span className="font-semibold text-[var(--text-primary)]">{m.san}</span>
-                        {m.aiComment && <Sparkles className="h-3 w-3 text-[var(--accent)]" />}
-                      </span>
-                      <span className="flex items-center gap-2">
-                        {meta && (
-                          <span className="inline-flex items-center gap-1 font-sans text-[11px] font-semibold" style={{color: meta.textColor}}>
-                            <span
-                              className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold"
-                              style={{backgroundColor: meta.bg, color: meta.fg}}
-                            >
-                              {meta.symbol}
-                            </span>
-                            {meta.label}
-                          </span>
-                        )}
-                        <span className="w-12 text-right text-[var(--text-muted)]">
-                          {typeof m.mateAfter === 'number'
-                            ? `${m.mateAfter > 0 ? 'M' : '-M'}${Math.abs(m.mateAfter)}`
-                            : typeof m.evalCp === 'number'
-                              ? `${m.evalCp >= 0 ? '+' : ''}${(m.evalCp / 100).toFixed(1)}`
-                              : ''}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {tab === 'chat' && (
-              <div className="flex h-full flex-col justify-between gap-3">
-                <div className="space-y-2.5">
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3 text-xs text-[var(--text-secondary)]">
-                    <p className="font-semibold text-[var(--text-primary)]">
-                      Posez une question au Coach IA sur le coup #{ply} ({currentMove?.san ?? 'Départ'})
+              {tab === 'moments' && (
+                <div className="space-y-2">
+                  {!analysis || analysis.keyMoments.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                      Aucun tournant majeur détecté — partie très équilibrée.
                     </p>
-                    <p className="mt-1 text-[11px]">
-                      Réponses ancrées sur Stockfish et adaptées à votre niveau ({playerElo} Elo).
-                    </p>
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {[
-                        currentMove ? `Pourquoi ${currentMove.san} est-il classé ainsi ?` : 'Quel est le plan ici ?',
-                        'Quel est mon meilleur plan dans cette position ?',
-                        currentMove?.bestMoveSan
-                          ? `Pourquoi ${currentMove.bestMoveSan} est-il meilleur ?`
-                          : 'Quelle menace adverse dois-je surveiller ?',
-                      ].map((promptTxt, idx) => (
+                  ) : (
+                    analysis.keyMoments.map((km, i) => {
+                      const isSelected = ply === km.ply;
+                      const Icon =
+                        km.type === 'brilliant'
+                          ? Award
+                          : km.type === 'blunder'
+                            ? TrendingDown
+                            : km.type === 'missed_opportunity'
+                              ? Target
+                              : Zap;
+                      const color =
+                        km.type === 'brilliant'
+                          ? '#2DD4BF'
+                          : km.type === 'blunder'
+                            ? '#EF4444'
+                            : km.type === 'missed_opportunity'
+                              ? '#F59E0B'
+                              : '#38BDF8';
+                      return (
                         <button
-                          key={idx}
+                          key={`${km.ply}-${i}`}
                           type="button"
-                          disabled={chatLoading}
-                          onClick={() => handleSendCoachQuestion(promptTxt)}
-                          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] transition-fast disabled:opacity-50"
-                        >
-                          {promptTxt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {chatMessages.length > 0 && (
-                    <div className="space-y-2">
-                      {chatMessages.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className={`rounded-xl p-3 text-xs ${
-                            msg.role === 'user'
-                              ? 'ml-6 bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                              : 'mr-2 border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          onClick={() => {
+                            setPly(km.ply);
+                            setDrawerOpen(false);
+                          }}
+                          className={`flex w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-fast ${
+                            isSelected
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 hover:bg-[var(--bg-elevated)]'
                           }`}
                         >
-                          <div className="mb-1 flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wide text-[var(--text-muted)]">
-                              {msg.role === 'user' ? 'Vous' : 'Coach Gemini'}
-                            </span>
-                            {msg.concept && (
-                              <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                                {msg.concept}
+                          <Icon className="mt-0.5 h-4 w-4 shrink-0" style={{color}} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                              <span>{km.title}</span>
+                              <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                                Coup {Math.ceil(km.ply / 2)}
                               </span>
-                            )}
-                          </div>
-                          <p className="leading-relaxed text-[var(--text-secondary)]">{msg.text}</p>
-                          {msg.suggestedLine && (
-                            <p className="mt-1.5 font-mono-num text-[11px] font-semibold text-[var(--accent)]">
-                              Suite : {msg.suggestedLine}
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                              {km.description}
                             </p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {chatLoading && (
-                    <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                      Le Coach prépare sa réponse…
-                    </div>
+                          </div>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
+              )}
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleSendCoachQuestion();
-                  }}
-                  className="flex items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5"
-                >
-                  <input
-                    type="text"
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="Ex : Pourquoi pas Cf3 ici ?"
-                    className="min-h-[42px] flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={chatLoading || !chatInput.trim()}
-                    className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl disabled:opacity-45 transition-fast"
-                    style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                    aria-label="Envoyer au Coach IA"
-                  >
-                    <Send className="h-4 w-4" />
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {tab === 'summary' && analysis && (
-              <div className="space-y-3 text-xs">
-                {/* Chess.com Comparative White vs Black Badge Table */}
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
-                  <div className="mb-2 grid grid-cols-[44px_1fr_44px] items-center text-[11px] font-semibold text-[var(--text-muted)]">
-                    <span className="text-center">Blancs</span>
-                    <span className="text-center">Classification</span>
-                    <span className="text-center">Noirs</span>
-                  </div>
-                  <div className="space-y-1">
-                    {CLASSIFICATION_ORDER.map((cls: MoveClassification) => {
-                      const meta = MOVE_BADGE_META[cls];
-                      const wVal = analysis.counts.white[cls] ?? 0;
-                      const bVal = analysis.counts.black[cls] ?? 0;
-                      return (
-                        <div
-                          key={cls}
-                          className="grid grid-cols-[44px_1fr_44px] items-center rounded-lg px-1 py-1 odd:bg-[var(--bg-surface)]/50"
-                        >
-                          <span className="text-center font-mono-num font-bold text-[var(--text-primary)]">
-                            {wVal}
+              {tab === 'moves' && (
+                <div className="space-y-1 font-mono-num text-xs">
+                  {localGame.moves.map((m) => {
+                    const meta = m.classification ? MOVE_BADGE_META[m.classification] : null;
+                    return (
+                      <button
+                        key={m.ply}
+                        type="button"
+                        onClick={() => {
+                          setPly(m.ply);
+                          setDrawerOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left transition-fast ${
+                          ply === m.ply
+                            ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                            : 'hover:bg-[var(--bg-elevated)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="w-8 text-[var(--text-muted)]">
+                            {Math.ceil(m.ply / 2)}.{m.color === 'b' ? '..' : ''}
                           </span>
-                          <span className="flex items-center justify-center gap-1.5">
-                            <span
-                              className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-extrabold"
-                              style={{backgroundColor: meta.bg, color: meta.fg}}
-                            >
-                              {meta.symbol}
-                            </span>
-                            <span className="font-medium" style={{color: meta.textColor}}>
+                          <span className="font-semibold text-[var(--text-primary)]">{m.san}</span>
+                          {m.aiComment && <Sparkles className="h-3 w-3 text-[var(--accent)]" />}
+                        </span>
+                        <span className="flex items-center gap-2">
+                          {meta && (
+                            <span className="inline-flex items-center gap-1 font-sans text-[11px] font-semibold" style={{color: meta.textColor}}>
+                              <span
+                                className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold"
+                                style={{backgroundColor: meta.bg, color: meta.fg}}
+                              >
+                                {meta.symbol}
+                              </span>
                               {meta.label}
                             </span>
+                          )}
+                          <span className="w-12 text-right text-[var(--text-muted)]">
+                            {typeof m.mateAfter === 'number'
+                              ? `${m.mateAfter > 0 ? 'M' : '-M'}${Math.abs(m.mateAfter)}`
+                              : typeof m.evalCp === 'number'
+                                ? `${m.evalCp >= 0 ? '+' : ''}${(m.evalCp / 100).toFixed(1)}`
+                                : ''}
                           </span>
-                          <span className="text-center font-mono-num font-bold text-[var(--text-primary)]">
-                            {bVal}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+              )}
 
-                {analysis.aiSummary ? (
-                  <div className="space-y-3 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] p-3.5">
-                    <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                      {analysis.aiSummary.headline}
-                    </h3>
-                    <p className="leading-relaxed text-[var(--text-secondary)]">
-                      {analysis.aiSummary.overview}
-                    </p>
-                    <div>
-                      <p className="font-semibold text-[var(--accent)]">Points forts</p>
-                      <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
-                        {analysis.aiSummary.strengths.map((s, idx) => (
-                          <li key={idx}>{s}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <p className="font-semibold" style={{color: 'var(--sem-warning)'}}>
-                        Axes d’amélioration
+              {tab === 'chat' && (
+                <div className="flex h-full flex-col justify-between gap-3">
+                  <div className="space-y-2.5">
+                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3 text-xs text-[var(--text-secondary)]">
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        Posez une question au Coach IA sur le coup #{ply} ({currentMove?.san ?? 'Départ'})
                       </p>
-                      <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
-                        {analysis.aiSummary.improvements.map((s, idx) => (
-                          <li key={idx}>{s}</li>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[
+                          currentMove ? `Pourquoi ${currentMove.san} est-il classé ainsi ?` : 'Quel est le plan ici ?',
+                          'Quel est mon meilleur plan dans cette position ?',
+                          currentMove?.bestMoveSan
+                            ? `Pourquoi ${currentMove.bestMoveSan} est-il meilleur ?`
+                            : 'Quelle menace adverse dois-je surveiller ?',
+                        ].map((promptTxt, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={chatLoading}
+                            onClick={() => handleSendCoachQuestion(promptTxt)}
+                            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] transition-fast disabled:opacity-50"
+                          >
+                            {promptTxt}
+                          </button>
                         ))}
-                      </ul>
+                      </div>
                     </div>
-                    <div>
-                      <p className="font-semibold" style={{color: 'var(--sem-info)'}}>
-                        Plan d’entraînement conseillé
-                      </p>
-                      <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
-                        {analysis.aiSummary.trainingPlan.map((s, idx) => (
-                          <li key={idx}>{s}</li>
+
+                    {chatMessages.length > 0 && (
+                      <div className="space-y-2">
+                        {chatMessages.map((msg) => (
+                          <div
+                            key={msg.id}
+                            className={`rounded-xl p-3 text-xs ${
+                              msg.role === 'user'
+                                ? 'ml-6 bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                                : 'mr-2 border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-[var(--text-muted)]">
+                                {msg.role === 'user' ? 'Vous' : 'Coach Gemini'}
+                              </span>
+                              {msg.concept && (
+                                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                  {msg.concept}
+                                </span>
+                              )}
+                            </div>
+                            <p className="leading-relaxed text-[var(--text-secondary)]">{msg.text}</p>
+                            {msg.suggestedLine && (
+                              <p className="mt-1.5 font-mono-num text-[11px] font-semibold text-[var(--accent)]">
+                                Suite : {msg.suggestedLine}
+                              </p>
+                            )}
+                          </div>
                         ))}
-                      </ul>
+                      </div>
+                    )}
+
+                    {chatLoading && (
+                      <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                        Le Coach prépare sa réponse…
+                      </div>
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSendCoachQuestion();
+                    }}
+                    className="flex items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="Ex : Pourquoi pas Cf3 ici ?"
+                      className="min-h-[42px] flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={chatLoading || !chatInput.trim()}
+                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl disabled:opacity-45 transition-fast"
+                      style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                      aria-label="Envoyer au Coach IA"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {tab === 'summary' && analysis && (
+                <div className="space-y-3 text-xs">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
+                    <div className="mb-2 grid grid-cols-[44px_1fr_44px] items-center text-[11px] font-semibold text-[var(--text-muted)]">
+                      <span className="text-center">Blancs</span>
+                      <span className="text-center">Classification</span>
+                      <span className="text-center">Noirs</span>
+                    </div>
+                    <div className="space-y-1">
+                      {CLASSIFICATION_ORDER.map((cls: MoveClassification) => {
+                        const meta = MOVE_BADGE_META[cls];
+                        const wVal = analysis.counts.white[cls] ?? 0;
+                        const bVal = analysis.counts.black[cls] ?? 0;
+                        return (
+                          <div
+                            key={cls}
+                            className="grid grid-cols-[44px_1fr_44px] items-center rounded-lg px-1 py-1 odd:bg-[var(--bg-surface)]/50"
+                          >
+                            <span className="text-center font-mono-num font-bold text-[var(--text-primary)]">
+                              {wVal}
+                            </span>
+                            <span className="flex items-center justify-center gap-1.5">
+                              <span
+                                className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-extrabold"
+                                style={{backgroundColor: meta.bg, color: meta.fg}}
+                              >
+                                {meta.symbol}
+                              </span>
+                              <span className="font-medium" style={{color: meta.textColor}}>
+                                {meta.label}
+                              </span>
+                            </span>
+                            <span className="text-center font-mono-num font-bold text-[var(--text-primary)]">
+                              {bVal}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleRequestSummaryAI}
-                    disabled={loadingSummaryAI}
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl text-xs font-semibold transition-fast disabled:opacity-60"
-                    style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                  >
-                    {loadingSummaryAI ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
-                    Générer le bilan complet du Coach Gemini
-                  </button>
-                )}
-              </div>
-            )}
+
+                  {analysis.aiSummary ? (
+                    <div className="space-y-3 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] p-3.5">
+                      <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                        {analysis.aiSummary.headline}
+                      </h3>
+                      <p className="leading-relaxed text-[var(--text-secondary)]">
+                        {analysis.aiSummary.overview}
+                      </p>
+                      <div>
+                        <p className="font-semibold text-[var(--accent)]">Points forts</p>
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
+                          {analysis.aiSummary.strengths.map((s, idx) => (
+                            <li key={idx}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <p className="font-semibold" style={{color: 'var(--sem-warning)'}}>
+                          Axes d’amélioration
+                        </p>
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
+                          {analysis.aiSummary.improvements.map((s, idx) => (
+                            <li key={idx}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <p className="font-semibold" style={{color: 'var(--sem-info)'}}>
+                          Plan d’entraînement conseillé
+                        </p>
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
+                          {analysis.aiSummary.trainingPlan.map((s, idx) => (
+                            <li key={idx}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRequestSummaryAI}
+                      disabled={loadingSummaryAI}
+                      className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl text-xs font-semibold transition-fast disabled:opacity-60"
+                      style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                    >
+                      {loadingSummaryAI ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      Générer le bilan complet du Coach Gemini
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

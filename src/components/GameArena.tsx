@@ -12,6 +12,7 @@ import {
   GraduationCap,
   Handshake,
   Lightbulb,
+  List,
   Loader2,
   RotateCcw,
   RotateCw,
@@ -21,6 +22,7 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   ActiveGameSnapshot,
@@ -47,6 +49,7 @@ import {saveActiveGame} from '../utils/storage';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {CapturedPiecesBar} from './CapturedPiecesBar';
 import {ChessBoard2D} from './ChessBoard2D';
+import {CoachBubbleTop} from './CoachBubbleTop';
 import {EvalBar} from './EvalBar';
 
 interface GameArenaProps {
@@ -190,17 +193,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const [botThinking, setBotThinking] = useState(false);
   const [botQuote, setBotQuote] = useState<string>(bot.quotes.start);
   const [evalCp, setEvalCp] = useState<number>(15);
-  // Strict rule: arrows ONLY exist in Coach or Lesson/Repertoire modes — NEVER against Bots or in Competition
+  // Coach mode toggleable during Bot matches (always locked OFF in Competition)
+  const [coachActive, setCoachActive] = useState<boolean>(isCoachMode && !isCompetitive);
+  // Arrows default ON in Coach mode, OFF in Bot mode, and strictly forbidden in Competition
   const [showArrows, setShowArrows] = useState<boolean>(isCoachMode && settings.showCoachArrows);
   const [arrows, setArrows] = useState<BoardArrow[]>([]);
+  const [hintArrow, setHintArrow] = useState<BoardArrow | null>(null);
   const [liveMoveBadge, setLiveMoveBadge] = useState<BoardMoveBadge | null>(null);
   const [coachFeedback, setCoachFeedback] = useState<CoachMoveFeedback | null>(null);
   const [loadingGeminiCoach, setLoadingGeminiCoach] = useState(false);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [hintSquare, setHintSquare] = useState<string | null>(null);
-  const [mobileTab, setMobileTab] = useState<'coach' | 'moves' | 'controls'>(
-    isCoachMode ? 'coach' : 'moves'
-  );
+  const [coachDetailsOpen, setCoachDetailsOpen] = useState(false);
+  const [movesDrawerOpen, setMovesDrawerOpen] = useState(false);
+  const [optionsSheetOpen, setOptionsSheetOpen] = useState(false);
   const [finishedGame, setFinishedGame] = useState<SavedGame | null>(null);
   const [premove, setPremove] = useState<Premove | null>(null);
   const [confirmResignOpen, setConfirmResignOpen] = useState(false);
@@ -422,10 +428,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
     return () => window.clearInterval(interval);
   }, [timeControl.initialSec, finishedGame, isCompetitive, viewPly, moves, fen, liveChess, playerColor, finalizeGame]);
 
-  // Run reactive coach analysis ONLY in Coach or Lesson/Repertoire modes (never against Bots or Competition)
+  // Run reactive position analysis when Coach mode OR visual arrows are active (never in Competition)
   const refreshCoachAnalysis = useCallback(
     async (targetFen: string, currentMoves: RecordedMove[]) => {
-      if (!isCoachMode) {
+      if (isCompetitive || (!coachActive && !showArrows)) {
         setArrows([]);
         return;
       }
@@ -441,23 +447,25 @@ export const GameArena: React.FC<GameArenaProps> = ({
       } else {
         setArrows([]);
       }
-      setCoachFeedback({
-        ...report.localAdvice,
-        source: 'local',
-        arrows: report.arrows,
-      });
+      if (coachActive) {
+        setCoachFeedback({
+          ...report.localAdvice,
+          source: 'local',
+          arrows: report.arrows,
+        });
+      }
     },
-    [isCoachMode, playerColor, repertoire, showArrows]
+    [isCompetitive, coachActive, playerColor, repertoire, showArrows]
   );
 
-  // Trigger reactive coach analysis ONLY for Coach/Repertoire mode
+  // Trigger reactive analysis when Coach or Arrows are ON (never in Competition)
   useEffect(() => {
-    if (isCoachMode && !finishedGame) {
+    if (!isCompetitive && (coachActive || showArrows) && !finishedGame) {
       refreshCoachAnalysis(fen, moves);
     } else {
       setArrows([]);
     }
-  }, [fen, moves.length, isCoachMode, finishedGame, refreshCoachAnalysis]);
+  }, [fen, moves.length, isCompetitive, coachActive, showArrows, finishedGame, refreshCoachAnalysis]);
 
   // Apply a move (either player or bot, optionally branching from a historical move array)
   const commitMove = useCallback(
@@ -500,6 +508,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       setFen(nextFen);
       setViewPly(null);
       setHintSquare(null);
+      setHintArrow(null);
       setGeminiError(null);
       setLiveMoveBadge(null);
 
@@ -744,24 +753,31 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const handleHint = async () => {
     if (isCompetitive || finishedGame) return;
+    const targetFen = viewPly !== null ? displayedFen : fen;
+    const targetMoves = viewPly !== null ? moves.slice(0, viewPly) : moves;
     const report = await engineClient.analyzeCoachPosition(
-      fen,
+      targetFen,
       playerColor,
-      moves.map((m) => m.san),
+      targetMoves.map((m) => m.san),
       repertoire
     );
-    if (isCoachMode && showArrows) {
+    if (showArrows) {
       setArrows(report.arrows);
     }
     if (report.bestMoveUci) {
       setHintSquare(report.bestMoveUci.slice(0, 2));
+      setHintArrow({
+        from: report.bestMoveUci.slice(0, 2),
+        to: report.bestMoveUci.slice(2, 4),
+        kind: 'opportunity',
+        label: report.bestMoveSan ?? undefined,
+      });
     }
     setCoachFeedback({
       ...report.localAdvice,
       source: 'local',
       arrows: report.arrows,
     });
-    setMobileTab('coach');
   };
 
   const handleAskGeminiCoach = async () => {
@@ -799,7 +815,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         arrows: report.arrows,
         inTheory: report.localAdvice.inTheory,
       });
-      if (isCoachMode && showArrows) {
+      if (showArrows) {
         setArrows(report.arrows);
       }
     } catch (err) {
@@ -843,6 +859,31 @@ export const GameArena: React.FC<GameArenaProps> = ({
     return pairs;
   }, [moves]);
 
+  const activeBoardArrows = useMemo<BoardArrow[]>(() => {
+    if (isCompetitive || viewPly !== null) return [];
+    if (showArrows && arrows.length > 0) return arrows;
+    if (hintArrow) return [hintArrow];
+    return [];
+  }, [isCompetitive, viewPly, showArrows, arrows, hintArrow]);
+
+  const coachBubbleText = useMemo(() => {
+    if (coachFeedback) {
+      const parts = [coachFeedback.explanation, coachFeedback.opportunityNote].filter(Boolean);
+      return parts.join(' ');
+    }
+    return repertoire
+      ? `${repertoire.name} : ${repertoire.keyIdea}`
+      : 'Jouez un coup ou appuyez sur Indice pour obtenir l’idée clé en direct.';
+  }, [coachFeedback, repertoire]);
+
+  const showEvalStrip = !isCompetitive && (coachActive || showArrows);
+  const boardSizeClass =
+    coachActive && !isCompetitive
+      ? 'w-[min(95vw,calc(100dvh-286px),540px)]'
+      : showEvalStrip
+        ? 'w-[min(95vw,calc(100dvh-222px),580px)]'
+        : 'w-[min(95vw,calc(100dvh-208px),600px)]';
+
   const renderPlayerBanner = (isOpponent: boolean, color: PieceColor) => {
     const clockMs = color === 'w' ? whiteTimeMs : blackTimeMs;
     const isTurn = !finishedGame && liveChess.turn() === color;
@@ -850,15 +891,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
     return (
       <div
-        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-fast ${
+        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 transition-fast ${
           isTurn
             ? 'border-[var(--accent)] bg-[var(--bg-surface)]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/85'
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-display text-xs font-bold"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-display text-[11px] font-bold"
             style={{
               backgroundColor: isOpponent ? `${bot.accentColor}22` : 'var(--accent-soft)',
               color: isOpponent ? bot.accentColor : 'var(--accent)',
@@ -868,13 +909,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
             {isOpponent ? bot.monogram : 'VOUS'}
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] sm:text-sm">
               <span className="truncate">{isOpponent ? bot.name : playerName || 'Vous'}</span>
-              <span className="font-mono-num text-xs font-normal text-[var(--text-secondary)]">
+              <span className="font-mono-num text-[11px] font-normal text-[var(--text-secondary)]">
                 ({isOpponent ? bot.elo : playerElo})
               </span>
               {isOpponent && botThinking && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
               )}
             </div>
             <div className="mt-0.5">
@@ -883,599 +924,577 @@ export const GameArena: React.FC<GameArenaProps> = ({
           </div>
         </div>
 
-        {timeControl.initialSec > 0 ? (
-          <div
-            className={`shrink-0 rounded-lg border px-2.5 py-1.5 font-mono-num text-sm font-bold sm:text-base transition-fast ${
-              isLowTime && isTurn
-                ? 'border-red-500 bg-red-600 text-white'
-                : isLowTime
-                  ? 'border-red-500/40 bg-red-500/15 text-red-400'
-                  : isTurn
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]'
-                    : 'border-transparent bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-            }`}
-          >
-            {formatClock(clockMs)}
-          </div>
-        ) : (
-          <span className="font-mono-num text-xs text-[var(--text-muted)]">
-            {color === 'w' ? 'Blancs' : 'Noirs'}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!isOpponent && viewPly !== null && !finishedGame && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isCompetitive && displayedChess.turn() !== playerColor) {
+                  handleResumeFromViewedPosition();
+                } else {
+                  setViewPly(null);
+                }
+              }}
+              className="rounded-md px-2 py-1 text-[10px] font-bold"
+              style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+            >
+              {!isCompetitive && displayedChess.turn() !== playerColor ? 'Reprendre ici' : 'Direct'}
+            </button>
+          )}
+          {timeControl.initialSec > 0 ? (
+            <div
+              className={`shrink-0 rounded-lg border px-2 py-1 font-mono-num text-xs font-bold sm:text-sm transition-fast ${
+                isLowTime && isTurn
+                  ? 'border-red-500 bg-red-600 text-white'
+                  : isLowTime
+                    ? 'border-red-500/40 bg-red-500/15 text-red-400'
+                    : isTurn
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]'
+                      : 'border-transparent bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+              }`}
+            >
+              {formatClock(clockMs)}
+            </div>
+          ) : (
+            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+              {color === 'w' ? 'Blancs' : 'Noirs'}
+            </span>
+          )}
+        </div>
       </div>
     );
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1380px] flex-col gap-3 px-2 py-2 sm:px-4 lg:h-[calc(100vh-16px)] lg:py-3">
-      {/* Compact Arena Top Strip */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+    <div className="flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] lg:h-screen">
+      {/* Compact 1-Line Arena Top Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onExit}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Menu</span>
+            <span className="hidden xs:inline sm:inline">Menu</span>
           </button>
           <div className="min-w-0 truncate text-xs text-[var(--text-secondary)]">
             <span className="font-semibold text-[var(--text-primary)]">
               {isCompetitive
-                ? 'Compétition Elo'
-                : mode === 'repertoire-coach' && repertoire
+                ? 'Compétition'
+                : repertoire
                   ? repertoire.name
-                  : mode === 'coach'
-                    ? 'Mode Entraîneur'
-                    : `Match contre ${bot.name}`}
+                  : coachActive
+                    ? 'Coach'
+                    : bot.name}
             </span>
-            <span className="mx-1.5 opacity-50">·</span>
+            <span className="mx-1 opacity-50">·</span>
             <span className="font-mono-num">{timeControl.label}</span>
             {isCompetitive && (
-              <>
-                <span className="mx-1.5 hidden opacity-50 sm:inline">·</span>
-                <span className="hidden font-mono-num text-[var(--accent)] sm:inline">
-                  V +{stakes.win} / N {stakes.draw >= 0 ? `+${stakes.draw}` : stakes.draw} / D {stakes.loss}
-                </span>
-              </>
+              <span className="ml-1.5 hidden font-mono-num text-[11px] text-[var(--accent)] md:inline">
+                V+{stakes.win} / D{stakes.loss}
+              </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {isCoachMode && (
+        <div className="flex shrink-0 items-center gap-1">
+          {!isCompetitive && (
             <button
               type="button"
-              onClick={() => {
-                setShowArrows((prev) => {
-                  const next = !prev;
-                  if (!next) setArrows([]);
-                  return next;
-                });
-              }}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-fast whitespace-nowrap ${
-                showArrows
+              onClick={() => setCoachActive((prev) => !prev)}
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-fast ${
+                coachActive
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
               }`}
-              title="Afficher ou masquer les flèches d'aide du Coach"
+              title="Activer ou masquer le Coach en haut"
             >
-              <ArrowUpRight className="h-3.5 w-3.5" />
-              Flèches : {showArrows ? 'ON' : 'OFF'}
+              <GraduationCap className="h-3.5 w-3.5" />
+              <span>Coach</span>
             </button>
           )}
+
           <button
             type="button"
             onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
+            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
             title="Retourner l’échiquier (F)"
             aria-label="Retourner l’échiquier"
           >
-            <RotateCw className="h-4 w-4" />
+            <RotateCw className="h-3.5 w-3.5" />
           </button>
+
           <button
             type="button"
             onClick={onToggleSound}
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
+            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
             title={settings.soundEnabled ? 'Couper le son' : 'Activer le son'}
             aria-label="Son"
           >
-            {settings.soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            {settings.soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Arena Grid: Board Left/Center + Right Panel (Desktop) / Stacked Tabs (Mobile) */}
-      <div className="grid flex-1 grid-cols-1 gap-3 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_430px]">
-        {/* Board Column */}
-        <div className="flex flex-col items-center justify-center gap-2 lg:min-h-0">
-          <div className="flex w-full max-w-[min(96vw,640px)] flex-col gap-2 lg:max-w-[min(74vh,680px)]">
-            {renderPlayerBanner(topIsOpponent, topColor)}
+      {/* Top Coach Bubble — ONLY visible when Coach Mode is active (NEVER in Bot mode or Competition) */}
+      {coachActive && !isCompetitive && (
+        <CoachBubbleTop
+          headline={coachFeedback?.headline || (repertoire ? repertoire.name : 'Coach en direct')}
+          message={coachBubbleText}
+          classification={displayedLiveBadge?.classification ?? null}
+          tone={coachFeedback?.source === 'gemini' ? 'info' : 'neutral'}
+          loading={loadingGeminiCoach}
+          moreLabel="Détails"
+          onOpenMore={() => setCoachDetailsOpen(true)}
+        />
+      )}
 
-            {/* Mobile Horizontal Eval Bar (ONLY in Coach / Lessons mode) */}
-            {isCoachMode && (
-              <div className="lg:hidden">
-                <EvalBar evalCp={evalCp} orientation={orientation} horizontal />
-              </div>
-            )}
+      {/* Center Stage: Opponent Bar + Optional Eval Bar + 100%-Visible Board + Player Bar */}
+      <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+        <div className={`flex flex-col gap-1.5 ${boardSizeClass}`}>
+          {renderPlayerBanner(topIsOpponent, topColor)}
 
-            {/* Eval Bar (Desktop, ONLY in Coach / Lessons) + Board */}
-            <div className="flex items-stretch gap-2">
-              {isCoachMode && (
-                <div className="hidden lg:flex">
-                  <EvalBar evalCp={evalCp} orientation={orientation} />
+          {showEvalStrip && (
+            <EvalBar evalCp={evalCp} orientation={orientation} horizontal />
+          )}
+
+          <ChessBoard2D
+            fen={displayedFen}
+            orientation={orientation}
+            interactive={canPlayOnDisplayedBoard}
+            allowedColor={playerColor}
+            lastMove={displayedLastMove}
+            moveBadge={displayedLiveBadge}
+            arrows={activeBoardArrows}
+            showCoordinates={settings.showCoordinates}
+            autoPromoteQueen={settings.autoPromoteQueen}
+            animationsEnabled={settings.animationsEnabled}
+            highlightSquare={hintSquare}
+            premoveEnabled={settings.premoveEnabled && !finishedGame && viewPly === null}
+            premove={premove}
+            onSetPremove={(pm) => {
+              if (pm) soundFX.playPremove();
+              setPremove(pm);
+            }}
+            onMove={handlePlayerMove}
+          />
+
+          {renderPlayerBanner(!topIsOpponent, bottomColor)}
+        </div>
+      </main>
+
+      {/* Fixed Bottom Action Bar (1 tap, zero scroll) */}
+      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto grid w-full max-w-[640px] grid-cols-6 gap-1">
+          {/* 1. Abandonner / Options */}
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmResignOpen(false);
+              setOptionsSheetOpen(true);
+            }}
+            disabled={Boolean(finishedGame)}
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-red-400 hover:bg-red-500/15 disabled:opacity-35 transition-fast"
+          >
+            <Flag className="h-4 w-4" />
+            <span>Abandon</span>
+          </button>
+
+          {/* 2. Flèches (uniquement hors Compétition) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isCompetitive) return;
+              setShowArrows((prev) => {
+                const next = !prev;
+                if (!next) {
+                  setArrows([]);
+                  setHintArrow(null);
+                }
+                return next;
+              });
+            }}
+            disabled={isCompetitive || Boolean(finishedGame)}
+            title={
+              isCompetitive
+                ? 'Désactivé en Compétition'
+                : 'Afficher ou masquer les flèches sur l’échiquier'
+            }
+            className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-semibold transition-fast disabled:opacity-35 ${
+              !isCompetitive && showArrows
+                ? 'border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <ArrowUpRight className="h-4 w-4" />
+            <span>Flèches</span>
+          </button>
+
+          {/* 3. Indice */}
+          <button
+            type="button"
+            onClick={handleHint}
+            disabled={isCompetitive || Boolean(finishedGame)}
+            title={isCompetitive ? 'Désactivé en Compétition' : 'Afficher le meilleur coup (H)'}
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <Lightbulb className="h-4 w-4 text-amber-400" />
+            <span>Indice</span>
+          </button>
+
+          {/* 4. Coups (Drawer) */}
+          <button
+            type="button"
+            onClick={() => setMovesDrawerOpen(true)}
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
+          >
+            <List className="h-4 w-4 text-[var(--accent)]" />
+            <span>Coups ({moves.length})</span>
+          </button>
+
+          {/* 5. < Précédent */}
+          <button
+            type="button"
+            onClick={handleStepBack}
+            disabled={moves.length === 0 || (viewPly ?? moves.length) === 0}
+            aria-label="Coup précédent"
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>Préc.</span>
+          </button>
+
+          {/* 6. > Suivant */}
+          <button
+            type="button"
+            onClick={handleStepForward}
+            disabled={viewPly === null}
+            aria-label="Coup suivant"
+            className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+          >
+            <ChevronRight className="h-4 w-4" />
+            <span>Suiv.</span>
+          </button>
+        </div>
+      </footer>
+
+      {/* Coach Details Modal (3 Full Cards + Expliquer IA) */}
+      {coachDetailsOpen && !isCompetitive && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+          onClick={() => setCoachDetailsOpen(false)}
+        >
+          <div
+            className="max-h-[82dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="h-5 w-5 text-[var(--accent)]" />
+                <div>
+                  <h3 className="font-display text-base font-bold text-[var(--text-primary)]">
+                    {coachFeedback?.headline || 'Analyse du Coach'}
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {coachFeedback?.source === 'gemini' ? 'Coach Gemini' : 'Moteur Stockfish local'}
+                  </p>
                 </div>
-              )}
-              <div className="flex-1">
-                <ChessBoard2D
-                  fen={displayedFen}
-                  orientation={orientation}
-                  interactive={canPlayOnDisplayedBoard}
-                  allowedColor={playerColor}
-                  lastMove={displayedLastMove}
-                  moveBadge={displayedLiveBadge}
-                  arrows={isCoachMode && showArrows && viewPly === null ? arrows : []}
-                  showCoordinates={settings.showCoordinates}
-                  autoPromoteQueen={settings.autoPromoteQueen}
-                  animationsEnabled={settings.animationsEnabled}
-                  highlightSquare={hintSquare}
-                  premoveEnabled={settings.premoveEnabled && !finishedGame && viewPly === null}
-                  premove={premove}
-                  onSetPremove={(pm) => {
-                    if (pm) soundFX.playPremove();
-                    setPremove(pm);
-                  }}
-                  onMove={handlePlayerMove}
-                />
               </div>
-            </div>
-
-            {renderPlayerBanner(!topIsOpponent, bottomColor)}
-
-            {/* Replay-from-History Banner when stepped back in non-Competition modes */}
-            {viewPly !== null && !finishedGame && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2 text-xs">
-                <span className="font-medium text-[var(--text-primary)]">
-                  {!isCompetitive
-                    ? displayedChess.turn() === playerColor
-                      ? `Coup ${viewPly}/${moves.length} · Jouez un coup sur l’échiquier pour rejouer d’ici`
-                      : `Coup ${viewPly}/${moves.length} · Tour de ${bot.name}`
-                    : `Historique (${viewPly}/${moves.length}) · Lecture seule en Compétition`}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!isCompetitive && displayedChess.turn() !== playerColor && (
-                    <button
-                      type="button"
-                      onClick={handleResumeFromViewedPosition}
-                      className="rounded-lg px-2.5 py-1 text-[11px] font-bold"
-                      style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                    >
-                      Reprendre ici
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setViewPly(null)}
-                    className="font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    Direct
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Mobile Reactive Coach Quick Strip (visible without scrolling!) */}
-            {isCoachMode && coachFeedback && (
               <button
                 type="button"
-                onClick={() => setMobileTab('coach')}
-                className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs lg:hidden"
+                onClick={() => setCoachDetailsOpen(false)}
+                aria-label="Fermer"
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
               >
-                <span className="truncate font-semibold text-[var(--text-primary)]">
-                  Coach : {coachFeedback.headline}
-                </span>
-                <span className="shrink-0 font-semibold text-[var(--accent)]">Détails</span>
+                <X className="h-4 w-4" />
               </button>
-            )}
+            </div>
 
-            {/* Arrow Legend when visible (Coach/Lessons only) */}
-            {isCoachMode && showArrows && arrows.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--text-secondary)]">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-4 rounded-sm" style={{backgroundColor: 'var(--arrow-opportunity)'}} />
-                    Opportunité
-                  </span>
-                  {repertoire && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-4 rounded-sm" style={{backgroundColor: 'var(--arrow-theory)'}} />
-                      Théorie
+            <div className="space-y-3 text-xs">
+              {repertoire && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                      <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      {repertoire.name}
                     </span>
-                  )}
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-4 rounded-sm" style={{backgroundColor: 'var(--arrow-risk)'}} />
-                    Risque / Menace
-                  </span>
+                    <span className="font-mono-num text-[var(--text-muted)]">{repertoire.eco}</span>
+                  </div>
+                  <p className="mt-1 text-[var(--text-secondary)]">{repertoire.keyIdea}</p>
                 </div>
-                {viewPly !== null && (
-                  <button
-                    type="button"
-                    onClick={() => setViewPly(null)}
-                    className="font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    Revenir au direct
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+              )}
 
-        {/* Right Side Panel (Desktop) / Compact Tabbed Panel (Mobile) */}
-        <div className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:min-h-0">
-          {/* Bot Quote Strip */}
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-2.5">
-            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              <span className="font-semibold text-[var(--text-primary)]">{bot.name} : </span>
-              « {botQuote} »
-            </p>
-          </div>
-
-          {/* Segmented Tabs */}
-          <div className="grid grid-cols-3 border-b border-[var(--border-subtle)] p-1.5">
-            <button
-              type="button"
-              onClick={() => setMobileTab('coach')}
-              disabled={isCompetitive}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-fast ${
-                mobileTab === 'coach'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              } ${isCompetitive ? 'cursor-not-allowed opacity-40' : ''}`}
-            >
-              {isCompetitive ? 'Aide verrouillée' : 'Coach IA'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileTab('moves')}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-fast ${
-                mobileTab === 'moves'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Coups ({moves.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileTab('controls')}
-              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-fast ${
-                mobileTab === 'controls'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Actions
-            </button>
-          </div>
-
-          {/* Tab Body */}
-          <div className="flex-1 overflow-y-auto p-4">
-            {mobileTab === 'coach' && !isCompetitive && (
-              <div className="flex flex-col gap-3">
-                {repertoire && (
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                        <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        {repertoire.name}
-                      </span>
-                      <span className="font-mono-num text-[var(--text-muted)]">{repertoire.eco}</span>
-                    </div>
-                    <p className="mt-1.5 text-xs text-[var(--text-secondary)]">{repertoire.keyIdea}</p>
-                  </div>
-                )}
-
-                {coachFeedback ? (
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                        {coachFeedback.headline}
-                      </h3>
-                      <span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
-                        {coachFeedback.source === 'gemini' ? 'Coach Gemini' : 'Moteur local'}
-                      </span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {coachFeedback.explanation}
-                    </p>
-
-                    <div className="space-y-2 pt-1 text-xs">
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-2.5">
-                        <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--accent)]">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Opportunité conseillée
-                        </div>
-                        <p className="text-[var(--text-secondary)]">{coachFeedback.opportunityNote}</p>
-                      </div>
-
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-2.5">
-                        <div className="mb-1 flex items-center gap-1.5 font-semibold" style={{color: 'var(--sem-danger)'}}>
-                          <ShieldAlert className="h-3.5 w-3.5" />
-                          Risque & menace adverse
-                        </div>
-                        <p className="text-[var(--text-secondary)]">{coachFeedback.riskNote}</p>
-                      </div>
-
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-2.5">
-                        <div className="mb-1 flex items-center gap-1.5 font-semibold" style={{color: 'var(--sem-info)'}}>
-                          <GraduationCap className="h-3.5 w-3.5" />
-                          Bonne manière théorique
-                        </div>
-                        <p className="text-[var(--text-secondary)]">{coachFeedback.principle}</p>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Jouez un coup ou demandez un indice pour recevoir les flèches d’opportunités et de risques en direct.
+              {coachFeedback ? (
+                <>
+                  <p className="leading-relaxed text-[var(--text-secondary)]">
+                    {coachFeedback.explanation}
                   </p>
-                )}
 
-                {geminiError && (
-                  <div
-                    className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-xs"
-                    style={{color: 'var(--sem-warning)'}}
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{geminiError}</span>
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-3">
+                    <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Opportunité conseillée
+                    </div>
+                    <p className="text-[var(--text-secondary)]">{coachFeedback.opportunityNote}</p>
                   </div>
-                )}
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleHint}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
-                  >
-                    <Lightbulb className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    Indice flèche
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleAskGeminiCoach}
-                    disabled={loadingGeminiCoach}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-fast disabled:opacity-60"
-                    style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                  >
-                    {loadingGeminiCoach ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                    Expliquer (IA)
-                  </button>
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-3">
+                    <div className="mb-1 flex items-center gap-1.5 font-semibold" style={{color: 'var(--sem-danger)'}}>
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Risque & menace adverse
+                    </div>
+                    <p className="text-[var(--text-secondary)]">{coachFeedback.riskNote}</p>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-3">
+                    <div className="mb-1 flex items-center gap-1.5 font-semibold" style={{color: 'var(--sem-info)'}}>
+                      <GraduationCap className="h-3.5 w-3.5" />
+                      Bonne manière théorique
+                    </div>
+                    <p className="text-[var(--text-secondary)]">{coachFeedback.principle}</p>
+                  </div>
+                </>
+              ) : (
+                <p className="text-[var(--text-secondary)]">
+                  Jouez un coup ou cliquez sur « Expliquer (IA) » pour obtenir l’analyse détaillée.
+                </p>
+              )}
+
+              {geminiError && (
+                <div
+                  className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5"
+                  style={{color: 'var(--sem-warning)'}}
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{geminiError}</span>
                 </div>
-              </div>
-            )}
+              )}
 
-            {mobileTab === 'moves' && (
-              <div className="flex flex-col gap-2">
-                {moves.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                    La feuille de partie s’affichera ici dès le 1er coup.
-                  </div>
-                ) : (
-                  <div className="space-y-1 font-mono-num text-xs">
-                    {movePairs.map((pair) => (
-                      <div
-                        key={pair.num}
-                        className="grid grid-cols-[36px_1fr_1fr] items-center rounded-lg px-2 py-1 odd:bg-[var(--bg-elevated)]/45"
-                      >
-                        <span className="text-[var(--text-muted)]">{pair.num}.</span>
-                        {pair.white && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewPly(pair.white!.ply === moves.length ? null : pair.white!.ply)
-                            }
-                            className={`rounded px-2 py-1 text-left transition-fast ${
-                              (viewPly ?? moves.length) === pair.white.ply
-                                ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent)]'
-                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                            }`}
-                          >
-                            {pair.white.san}
-                          </button>
-                        )}
-                        {pair.black ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setViewPly(pair.black!.ply === moves.length ? null : pair.black!.ply)
-                            }
-                            className={`rounded px-2 py-1 text-left transition-fast ${
-                              (viewPly ?? moves.length) === pair.black.ply
-                                ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent)]'
-                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                            }`}
-                          >
-                            {pair.black.san}
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {moves.length > 0 && (
-                  <div className="mt-2 flex items-center justify-center gap-2 border-t border-[var(--border-subtle)] pt-3">
-                    <button
-                      type="button"
-                      onClick={handleStepBack}
-                      disabled={(viewPly ?? moves.length) === 0}
-                      className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] disabled:opacity-35"
-                      title={isCompetitive ? 'Coup précédent' : 'Reculer (et rejouer si souhaité)'}
-                      aria-label="Coup précédent"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewPly(null)}
-                      disabled={viewPly === null}
-                      className="min-h-[40px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-40"
-                    >
-                      Direct
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleStepForward}
-                      disabled={viewPly === null}
-                      className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] disabled:opacity-35"
-                      title="Coup suivant"
-                      aria-label="Coup suivant"
-                    >
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {mobileTab === 'controls' && (
-              <div className="flex flex-col gap-2.5">
-                {isCompetitive ? (
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs text-[var(--text-secondary)]">
-                    <p className="font-semibold text-[var(--text-primary)]">Règles Compétition Elo</p>
-                    <p className="mt-1">
-                      Pendule active, aucune annulation de coup ni aide en direct. L’analyse complète sera disponible dès la fin du match.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs text-[var(--text-secondary)]">
-                    <p className="font-semibold text-[var(--text-primary)]">Retour arrière & Rejeu libre</p>
-                    <p className="mt-1">
-                      Utilisez les flèches <strong className="text-[var(--text-primary)]">&lt;</strong> et <strong className="text-[var(--text-primary)]">&gt;</strong> ci-dessous pour reculer/avancer, puis jouez directement un autre coup sur l’échiquier pour reprendre la partie à cet instant.
-                    </p>
-                  </div>
-                )}
-
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    if (moves.length >= 10 && Math.abs(evalCp) <= 120) {
-                      finalizeGame('draw', 'Nulle par accord mutuel', moves, fen);
-                    } else {
-                      setBotQuote('Je pense qu’il reste encore du jeu sur l’échiquier !');
-                    }
+                    handleHint();
+                    setCoachDetailsOpen(false);
                   }}
-                  disabled={Boolean(finishedGame)}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 transition-fast"
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 font-semibold text-[var(--text-primary)]"
                 >
-                  <Handshake className="h-4 w-4" />
-                  Proposer la nulle
+                  <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+                  Indice flèche
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => finalizeGame('loss', 'Abandon', moves, fen)}
-                  disabled={Boolean(finishedGame)}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-4 text-xs font-semibold text-red-400 hover:bg-red-500/20 disabled:opacity-40 transition-fast"
+                  onClick={handleAskGeminiCoach}
+                  disabled={loadingGeminiCoach}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 font-semibold disabled:opacity-60"
+                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                >
+                  {loadingGeminiCoach ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Expliquer (IA)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Moves History Bottom Drawer */}
+      {movesDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+          onClick={() => setMovesDrawerOpen(false)}
+        >
+          <div
+            className="flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                  Feuille de partie ({moves.length} demi-coups)
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {bot.name} : « {botQuote} »
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMovesDrawerOpen(false)}
+                aria-label="Fermer"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3">
+              {moves.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+                  Aucun coup joué pour le moment.
+                </div>
+              ) : (
+                <div className="space-y-1 font-mono-num text-xs">
+                  {movePairs.map((pair) => (
+                    <div
+                      key={pair.num}
+                      className="grid grid-cols-[36px_1fr_1fr] items-center rounded-lg px-2 py-1 odd:bg-[var(--bg-elevated)]/45"
+                    >
+                      <span className="text-[var(--text-muted)]">{pair.num}.</span>
+                      {pair.white && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewPly(pair.white!.ply === moves.length ? null : pair.white!.ply);
+                            setMovesDrawerOpen(false);
+                          }}
+                          className={`rounded px-2 py-1 text-left transition-fast ${
+                            (viewPly ?? moves.length) === pair.white.ply
+                              ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {pair.white.san}
+                        </button>
+                      )}
+                      {pair.black ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewPly(pair.black!.ply === moves.length ? null : pair.black!.ply);
+                            setMovesDrawerOpen(false);
+                          }}
+                          className={`rounded px-2 py-1 text-left transition-fast ${
+                            (viewPly ?? moves.length) === pair.black.ply
+                              ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {pair.black.san}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {viewPly !== null && (
+              <div className="border-t border-[var(--border-subtle)] p-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewPly(null);
+                    setMovesDrawerOpen(false);
+                  }}
+                  className="min-h-[40px] w-full rounded-xl text-xs font-bold"
+                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                >
+                  Revenir au direct
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Game Options / Resign / Draw Sheet */}
+      {optionsSheetOpen && !finishedGame && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+          onClick={() => setOptionsSheetOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-[var(--text-primary)]">
+                Options de la partie
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOptionsSheetOpen(false)}
+                aria-label="Fermer"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {isCompetitive && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-[11px] text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                    <Swords className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Compétition Elo
+                  </span>{' '}
+                  · V +{stakes.win} / N {stakes.draw >= 0 ? `+${stakes.draw}` : stakes.draw} / D {stakes.loss}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (moves.length >= 10 && Math.abs(evalCp) <= 120) {
+                    setOptionsSheetOpen(false);
+                    finalizeGame('draw', 'Nulle par accord mutuel', moves, fen);
+                  } else {
+                    setBotQuote('Je pense qu’il reste encore du jeu sur l’échiquier !');
+                    setOptionsSheetOpen(false);
+                  }
+                }}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
+              >
+                <Handshake className="h-4 w-4" />
+                Proposer la nulle
+              </button>
+
+              {confirmResignOpen || !settings.confirmResign ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsSheetOpen(false);
+                    setConfirmResignOpen(false);
+                    finalizeGame('loss', 'Abandon', moves, fen);
+                  }}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-xs font-bold text-white transition-fast"
+                >
+                  <Flag className="h-4 w-4" />
+                  {confirmResignOpen ? 'Confirmer l’abandon' : 'Abandonner la partie'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResignOpen(true)}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 text-xs font-semibold text-red-400 hover:bg-red-500/20 transition-fast"
                 >
                   <Flag className="h-4 w-4" />
                   Abandonner la partie
                 </button>
+              )}
 
-                <button
-                  type="button"
-                  onClick={onRematch}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Recommencer une nouvelle partie
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Persistent Quick Footer Strip inside Right Panel: Unified < / > Replay Navigation */}
-          <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleStepBack}
-                disabled={moves.length === 0 || (viewPly ?? moves.length) === 0}
-                title={isCompetitive ? 'Voir coup précédent' : 'Reculer et rejouer un coup'}
-                aria-label="Reculer"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-35 transition-fast"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleStepForward}
-                disabled={viewPly === null}
-                title="Avancer"
-                aria-label="Avancer"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-35 transition-fast"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-              {isCompetitive ? (
-                <span className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)]">
-                  <Swords className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  Classée
-                </span>
-              ) : viewPly !== null ? (
-                <button
-                  type="button"
-                  onClick={() => setViewPly(null)}
-                  className="ml-1 text-xs font-semibold text-[var(--accent)] hover:underline"
-                >
-                  Direct
-                </button>
-              ) : null}
-            </div>
-            {confirmResignOpen ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmResignOpen(false);
-                    finalizeGame('loss', 'Abandon', moves, fen);
-                  }}
-                  className="inline-flex min-h-[36px] items-center rounded-lg bg-red-600 px-3 text-xs font-bold text-white"
-                >
-                  Confirmer abandon
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmResignOpen(false)}
-                  className="inline-flex min-h-[36px] items-center rounded-lg bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)]"
-                >
-                  Non
-                </button>
-              </div>
-            ) : (
               <button
                 type="button"
                 onClick={() => {
-                  if (settings.confirmResign) setConfirmResignOpen(true);
-                  else finalizeGame('loss', 'Abandon', moves, fen);
+                  setOptionsSheetOpen(false);
+                  onRematch();
                 }}
-                disabled={Boolean(finishedGame)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-red-400 hover:bg-red-500/10 disabled:opacity-35 transition-fast"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
               >
-                <Flag className="h-3.5 w-3.5" />
-                Abandonner
+                <RotateCcw className="h-4 w-4" />
+                Nouvelle partie
               </button>
-            )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Victory / Game Over Modal */}
       {finishedGame && (

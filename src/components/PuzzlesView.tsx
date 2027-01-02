@@ -1,11 +1,13 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Chess} from 'chess.js';
 import {
-  CheckCircle2,
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Eye,
   Flame,
+  GraduationCap,
   Heart,
   Lightbulb,
   Loader2,
@@ -13,11 +15,12 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Timer,
-  Trophy,
-  XCircle,
+  X,
 } from 'lucide-react';
 import {TACTICAL_PUZZLES} from '../data/puzzles';
 import {askCoachQuestion} from '../services/coachApi';
@@ -33,6 +36,7 @@ import type {
 import {loadAllTacticalPuzzles} from '../utils/puzzlePackLoader';
 import {soundFX} from '../utils/sound';
 import {ChessBoard2D} from './ChessBoard2D';
+import {CoachBubbleTop, type CoachBubbleTone} from './CoachBubbleTop';
 
 interface PuzzlesViewProps {
   playerElo: number;
@@ -50,6 +54,7 @@ interface PuzzlesViewProps {
   onSolvePuzzle: (puzzleId: string, puzzleEloValue: number, theme: string, usedHint: boolean) => void;
   onFailPuzzle: (puzzleId: string, puzzleEloValue: number, theme: string) => void;
   onRecordTrainingBest: (kind: 'sprint' | 'survival' | 'vision', score: number) => void;
+  onBack?: () => void;
 }
 
 type TrainingSubMode = 'rated' | 'rush-sprint' | 'rush-survival' | 'vision';
@@ -95,8 +100,11 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   onSolvePuzzle,
   onFailPuzzle,
   onRecordTrainingBest,
+  onBack,
 }) => {
   const [subMode, setSubMode] = useState<TrainingSubMode>('rated');
+  const [showCoachBubble, setShowCoachBubble] = useState<boolean>(true);
+  const [filtersDrawerOpen, setFiltersDrawerOpen] = useState<boolean>(false);
   const [allPuzzles, setAllPuzzles] = useState<TacticalPuzzle[]>(TACTICAL_PUZZLES);
   const [packLoaded, setPackLoaded] = useState(false);
 
@@ -180,14 +188,37 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       ? ratedPuzzle
       : sortedByElo[rushIdx % sortedByElo.length];
 
-  const [fen, setFen] = useState<string>(activePuzzle.fen);
-  const [stepIdx, setStepIdx] = useState<number>(0);
+  type PuzzleStepSnapshot = {
+    fen: string;
+    lastMove: {from: string; to: string} | null;
+    stepIdx: number;
+  };
+
+  const makeInitialSnapshot = (puzzle: TacticalPuzzle): PuzzleStepSnapshot => ({
+    fen: puzzle.fen,
+    lastMove:
+      puzzle.setupMoveUci && puzzle.setupMoveUci.length >= 4
+        ? {from: puzzle.setupMoveUci.slice(0, 2), to: puzzle.setupMoveUci.slice(2, 4)}
+        : null,
+    stepIdx: 0,
+  });
+
+  const [puzzleHistory, setPuzzleHistory] = useState<PuzzleStepSnapshot[]>(() => [
+    makeInitialSnapshot(activePuzzle),
+  ]);
+  const [historyCursor, setHistoryCursor] = useState<number>(0);
   const [status, setStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [hintTier, setHintTier] = useState<0 | 1 | 2>(0);
-  const [lastMove, setLastMove] = useState<{from: string; to: string} | null>(null);
   const [aiCoachHelp, setAiCoachHelp] = useState<CoachAskResponse | null>(null);
   const [aiCoachLoading, setAiCoachLoading] = useState<boolean>(false);
   const [aiCoachError, setAiCoachError] = useState<string | null>(null);
+  const replyTimerRef = useRef<number | null>(null);
+
+  const currentSnapshot = puzzleHistory[historyCursor] ?? puzzleHistory[0];
+  const fen = currentSnapshot?.fen ?? activePuzzle.fen;
+  const lastMove = currentSnapshot?.lastMove ?? null;
+  const stepIdx = currentSnapshot?.stepIdx ?? 0;
+  const isAtSolvedEnd = status === 'solved' && historyCursor === puzzleHistory.length - 1;
 
   // === VISION / COORDINATES 30s TRAINER STATE ===
   const [visionPhase, setVisionPhase] = useState<'idle' | 'playing' | 'over'>('idle');
@@ -203,21 +234,22 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   }, [activePuzzle.fen]);
 
   useEffect(() => {
-    setFen(activePuzzle.fen);
-    setStepIdx(0);
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    setPuzzleHistory([makeInitialSnapshot(activePuzzle)]);
+    setHistoryCursor(0);
     setStatus('playing');
     setHintTier(0);
     setAiCoachHelp(null);
     setAiCoachError(null);
-    // Highlight opponent's triggering move on Lichess CC0 puzzles so the player sees what just happened
-    if (activePuzzle.setupMoveUci && activePuzzle.setupMoveUci.length >= 4) {
-      setLastMove({
-        from: activePuzzle.setupMoveUci.slice(0, 2),
-        to: activePuzzle.setupMoveUci.slice(2, 4),
-      });
-    } else {
-      setLastMove(null);
-    }
+    return () => {
+      if (replyTimerRef.current) {
+        window.clearTimeout(replyTimerRef.current);
+        replyTimerRef.current = null;
+      }
+    };
   }, [activePuzzle, subMode, rushIdx]);
 
   // Puzzle Rush 3 min countdown
@@ -305,17 +337,17 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   const hintArrows = useMemo<BoardArrow[]>(() => {
     if (subMode !== 'rated') return [];
     const merged: BoardArrow[] = [];
-    if (aiCoachHelp?.arrows?.length && (status === 'solved' || status === 'wrong')) {
+    if (aiCoachHelp?.arrows?.length && (isAtSolvedEnd || status === 'wrong')) {
       merged.push(...aiCoachHelp.arrows);
     }
-    if (hintTier >= 2 && status !== 'solved') {
+    if (hintTier >= 2 && !isAtSolvedEnd) {
       const expected = activePuzzle.solutionUci[stepIdx];
       if (expected) {
         merged.push({from: expected.slice(0, 2), to: expected.slice(2, 4), kind: 'opportunity'});
       }
     }
     return merged;
-  }, [subMode, hintTier, status, activePuzzle, stepIdx, aiCoachHelp]);
+  }, [subMode, hintTier, isAtSolvedEnd, status, activePuzzle, stepIdx, aiCoachHelp]);
 
   const handleAskPuzzleCoach = async () => {
     if (aiCoachLoading) return;
@@ -363,18 +395,19 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
   };
 
   const hintSquare = useMemo(() => {
-    if (subMode !== 'rated' || hintTier !== 1 || status === 'solved') return null;
+    if (subMode !== 'rated' || hintTier !== 1 || isAtSolvedEnd) return null;
     const expected = activePuzzle.solutionUci[stepIdx];
     return expected ? expected.slice(0, 2) : null;
-  }, [subMode, hintTier, status, activePuzzle, stepIdx]);
+  }, [subMode, hintTier, isAtSolvedEnd, activePuzzle, stepIdx]);
 
   const handleMove = (from: string, to: string, promotion?: PieceType) => {
-    if (status === 'solved') return false;
+    if (isAtSolvedEnd) return false;
     if ((subMode === 'rush-sprint' || subMode === 'rush-survival') && rushPhase !== 'playing') {
       return false;
     }
 
     const chess = new Chess(fen);
+    if (chess.turn() !== playerColor) return false;
     const mv = chess.move({from, to, promotion});
     if (!mv) return false;
 
@@ -403,13 +436,23 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       return false;
     }
 
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+
     soundFX.playMove();
     const afterPlayerFen = chess.fen();
-    setFen(afterPlayerFen);
-    setLastMove({from, to});
+    const nextStep = stepIdx + 1;
+    const truncated = puzzleHistory.slice(0, historyCursor + 1);
+    const afterPlayerHistory: PuzzleStepSnapshot[] = [
+      ...truncated,
+      {fen: afterPlayerFen, lastMove: {from, to}, stepIdx: nextStep},
+    ];
+    setPuzzleHistory(afterPlayerHistory);
+    setHistoryCursor(afterPlayerHistory.length - 1);
     setHintTier(0);
 
-    const nextStep = stepIdx + 1;
     if (nextStep >= activePuzzle.solutionUci.length) {
       soundFX.playSuccess();
       if (subMode === 'rated') {
@@ -421,7 +464,7 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
         if (rushIdx + 1 >= sortedByElo.length) {
           setRushPhase('over');
         } else {
-          window.setTimeout(() => setRushIdx((idx) => idx + 1), 260);
+          replyTimerRef.current = window.setTimeout(() => setRushIdx((idx) => idx + 1), 260);
         }
       }
       return true;
@@ -429,9 +472,9 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
 
     // Play forced opponent reply automatically after 300ms
     setStatus('playing');
-    setStepIdx(nextStep);
-    window.setTimeout(() => {
-      const oppUci = activePuzzle.solutionUci[nextStep];
+    const puzzleRef = activePuzzle;
+    replyTimerRef.current = window.setTimeout(() => {
+      const oppUci = puzzleRef.solutionUci[nextStep];
       if (!oppUci) return;
       const oppChess = new Chess(afterPlayerFen);
       const oppMv = oppChess.move({
@@ -441,13 +484,51 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
       });
       if (oppMv) {
         soundFX.playMove();
-        setFen(oppChess.fen());
-        setLastMove({from: oppMv.from, to: oppMv.to});
-        setStepIdx(nextStep + 1);
+        const afterOppSnap: PuzzleStepSnapshot = {
+          fen: oppChess.fen(),
+          lastMove: {from: oppMv.from, to: oppMv.to},
+          stepIdx: nextStep + 1,
+        };
+        setPuzzleHistory((prev) => {
+          const next = [...prev, afterOppSnap];
+          setHistoryCursor(next.length - 1);
+          return next;
+        });
       }
     }, 300);
 
     return true;
+  };
+
+  const handlePuzzleStepBack = () => {
+    if (historyCursor <= 0) return;
+    if (replyTimerRef.current) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    setHintTier(0);
+    if (status === 'wrong') setStatus('playing');
+    let turnAtCur: PieceColor = playerColor;
+    try {
+      turnAtCur = new Chess(fen).turn() as PieceColor;
+    } catch {
+      turnAtCur = playerColor;
+    }
+    const step = turnAtCur === playerColor && historyCursor >= 2 ? 2 : 1;
+    setHistoryCursor(Math.max(0, historyCursor - step));
+  };
+
+  const handlePuzzleStepForward = () => {
+    if (historyCursor >= puzzleHistory.length - 1) return;
+    setHintTier(0);
+    let turnAtCur: PieceColor = playerColor;
+    try {
+      turnAtCur = new Chess(fen).turn() as PieceColor;
+    } catch {
+      turnAtCur = playerColor;
+    }
+    const step = turnAtCur === playerColor && historyCursor + 2 < puzzleHistory.length ? 2 : 1;
+    setHistoryCursor(Math.min(puzzleHistory.length - 1, historyCursor + step));
   };
 
   const goNextPuzzle = () => {
@@ -462,303 +543,516 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
+  const puzzleBubbleTone: CoachBubbleTone =
+    status === 'solved'
+      ? 'success'
+      : status === 'wrong'
+        ? 'error'
+        : aiCoachHelp || hintTier >= 1
+          ? 'info'
+          : 'neutral';
+
+  const puzzleBubbleMessage =
+    status === 'solved'
+      ? aiCoachHelp
+        ? aiCoachHelp.answer
+        : ratedPuzzle.explanation || 'Excellent coup tactique ! Passez au puzzle suivant.'
+      : status === 'wrong'
+        ? 'Ce n’est pas le coup optimal. Réessayez ou demandez un indice !'
+        : aiCoachHelp
+          ? aiCoachHelp.answer
+          : hintTier >= 1
+            ? `Indice : ${ratedPuzzle.hint}`
+            : `Trait aux ${playerColor === 'w' ? 'Blancs' : 'Noirs'} · ${ratedPuzzle.title}. Trouvez le meilleur coup tactique.`;
+
+  const activeFilterCount =
+    (reviewOnly ? 1 : 0) + (themeFilter !== 'Tous' ? 1 : 0) + (levelFilter !== 'all' ? 1 : 0);
+
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 pb-24 sm:px-6 lg:pb-8">
-      {/* Mode Switcher Bar (Chess.com Puzzles Hub) */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-            Puzzles, Rush & Vision
-          </h1>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Elo Tactique <strong className="font-mono-num text-[var(--accent)]">{puzzleElo}</strong> ·{' '}
-            <strong className="font-mono-num text-[var(--text-primary)]">
-              {solvedPuzzleIds.length}/{allPuzzles.length}
-            </strong>{' '}
-            résolus · Série{' '}
-            <strong className="font-mono-num text-[var(--text-primary)]">{puzzleStreak}</strong>
-            {reviewPuzzleIds.length > 0 && (
-              <>
-                {' '}·{' '}
-                <strong className="font-mono-num text-amber-400">
-                  {reviewPuzzleIds.length} à revoir
-                </strong>
-              </>
-            )}
-          </p>
+    <div className="flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] lg:h-screen">
+      {/* Compact 1-Line Top Bar (Back + Mode Tabs + Filters / Coach toggle) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Retour à l’accueil"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-fast lg:hidden"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
+
+          <div className="flex items-center gap-0.5 rounded-lg bg-[var(--bg-elevated)] p-0.5">
+            {(
+              [
+                {id: 'rated', label: 'Puzzles', icon: Target},
+                {id: 'rush-sprint', label: 'Rush', icon: Flame},
+                {id: 'rush-survival', label: 'Survie', icon: Shield},
+                {id: 'vision', label: 'Vision', icon: Compass},
+              ] as const
+            ).map(({id, label, icon: Icon}) => {
+              const active = subMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setSubMode(id);
+                    if (id === 'rush-sprint' || id === 'rush-survival') setRushPhase('idle');
+                    if (id === 'vision') setVisionPhase('idle');
+                  }}
+                  className={`inline-flex min-h-[30px] items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-fast ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-          {(
-            [
-              {id: 'rated', label: `${allPuzzles.length} Puzzles`, icon: Target},
-              {id: 'rush-sprint', label: 'Rush 3 min', icon: Flame},
-              {id: 'rush-survival', label: 'Survie', icon: Shield},
-              {id: 'vision', label: 'Vision 30s', icon: Compass},
-            ] as const
-          ).map(({id, label, icon: Icon}) => {
-            const active = subMode === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setSubMode(id);
-                  if (id === 'rush-sprint' || id === 'rush-survival') {
-                    setRushPhase('idle');
-                  }
-                  if (id === 'vision') {
-                    setVisionPhase('idle');
-                  }
-                }}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-fast ${
-                  active
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            );
-          })}
+        <div className="flex shrink-0 items-center gap-1">
+          {subMode === 'rated' && !showCoachBubble && (
+            <button
+              type="button"
+              onClick={() => setShowCoachBubble(true)}
+              title="Afficher le Coach"
+              aria-label="Afficher le Coach"
+              className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)]"
+            >
+              <GraduationCap className="h-4 w-4" />
+            </button>
+          )}
+          {subMode === 'rated' && (
+            <button
+              type="button"
+              onClick={() => setFiltersDrawerOpen(true)}
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-fast ${
+                activeFilterCount > 0
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Filtres</span>
+              {activeFilterCount > 0 && (
+                <span className="font-mono-num text-[10px]">({activeFilterCount})</span>
+              )}
+            </button>
+          )}
         </div>
-      </div>
+      </header>
 
-      {/* === SUBMODE 1: RATED PUZZLES + REVIEW QUEUE === */}
+      {/* === SUBMODE 1: RATED PUZZLES === */}
       {subMode === 'rated' && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {showCoachBubble && (
+            <CoachBubbleTop
+              headline={ratedPuzzle.theme}
+              stepLabel={`#${ratedPuzzle.index} · ${ratedPuzzle.elo}`}
+              message={aiCoachError ? `${puzzleBubbleMessage} (${aiCoachError})` : puzzleBubbleMessage}
+              tone={puzzleBubbleTone}
+              classification={status === 'solved' ? 'best' : status === 'wrong' ? 'mistake' : null}
+              loading={aiCoachLoading}
+              onDismiss={() => setShowCoachBubble(false)}
+              rightAction={
+                <button
+                  type="button"
+                  onClick={handleAskPuzzleCoach}
+                  disabled={aiCoachLoading}
+                  className="inline-flex min-h-[24px] items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 text-[10px] font-bold text-[var(--accent)] disabled:opacity-50"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>IA</span>
+                </button>
+              }
+            />
+          )}
+
+          {/* Center Board — 100% visible, zero clipping */}
+          <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+            <div
+              className={
+                showCoachBubble
+                  ? 'w-[min(94vw,calc(100dvh-230px),560px)]'
+                  : 'w-[min(94vw,calc(100dvh-156px),600px)]'
+              }
+            >
+              <ChessBoard2D
+                fen={fen}
+                orientation={playerColor}
+                interactive={!isAtSolvedEnd}
+                allowedColor={playerColor}
+                lastMove={lastMove}
+                arrows={hintArrows}
+                highlightSquare={hintSquare}
+                showCoordinates={settings.showCoordinates}
+                animationsEnabled={settings.animationsEnabled}
+                autoPromoteQueen={false}
+                onMove={handleMove}
+              />
+            </div>
+          </main>
+
+          {/* Fixed Bottom Action Bar (5 tactile buttons: Indice | Solution | < | > | Problème suiv.) */}
+          <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <div className="mx-auto grid w-full max-w-[640px] grid-cols-5 gap-1">
               <button
                 type="button"
-                onClick={() => {
-                  setReviewOnly((r) => !r);
-                  setCatalogPage(0);
-                }}
-                className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition-fast ${
-                  reviewOnly
-                    ? 'border-amber-400 bg-amber-500/15 text-amber-300'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
+                onClick={() => setHintTier((t) => (t < 1 ? 1 : t))}
+                disabled={isAtSolvedEnd}
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                À revoir ({reviewPuzzleIds.length})
+                <Lightbulb className="h-4 w-4 text-amber-400" />
+                <span>Indice</span>
               </button>
 
-              {THEMES_FILTER.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => {
-                    setThemeFilter(t);
-                    setCatalogPage(0);
-                  }}
-                  className={`min-h-[36px] shrink-0 rounded-lg border px-3 text-xs font-semibold transition-fast ${
-                    themeFilter === t
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+              <button
+                type="button"
+                onClick={() => setHintTier(2)}
+                disabled={isAtSolvedEnd}
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+              >
+                <Eye className="h-4 w-4 text-sky-400" />
+                <span>Solution</span>
+              </button>
 
-            <div className="flex gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-              {(
-                [
-                  {id: 'all', label: 'Tous'},
-                  {id: 'novice', label: '400–700'},
-                  {id: 'beginner', label: '700–1000'},
-                  {id: 'inter', label: '1000–1300'},
-                  {id: 'club', label: '1300+'},
-                ] as const
-              ).map((lvl) => (
-                <button
-                  key={lvl.id}
-                  type="button"
-                  onClick={() => {
-                    setLevelFilter(lvl.id);
-                    setCatalogPage(0);
-                  }}
-                  className={`min-h-[34px] rounded-lg px-2.5 text-xs font-semibold transition-fast ${
-                    levelFilter === lvl.id
-                      ? 'bg-[var(--bg-elevated)] text-[var(--accent)]'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {lvl.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={handlePuzzleStepBack}
+                disabled={historyCursor <= 0}
+                aria-label="Coup précédent"
+                title="Revenir en arrière pour revoir ou rejouer le coup"
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                <span>Préc.</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePuzzleStepForward}
+                disabled={historyCursor >= puzzleHistory.length - 1}
+                aria-label="Coup suivant"
+                title="Avancer dans les coups joués"
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 transition-fast"
+              >
+                <ChevronRight className="h-4 w-4" />
+                <span>Suiv.</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={goNextPuzzle}
+                title="Passer au problème suivant"
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition-fast"
+                style={{
+                  backgroundColor: isAtSolvedEnd ? 'var(--accent)' : 'var(--bg-elevated)',
+                  color: isAtSolvedEnd ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                }}
+              >
+                <SkipForward className="h-4 w-4" />
+                <span className="truncate">Problème suiv.</span>
+              </button>
+            </div>
+          </footer>
+        </>
+      )}
+
+      {/* === SUBMODE 2 & 3: PUZZLE RUSH (SPRINT 3 MIN / SURVIVAL) === */}
+      {(subMode === 'rush-sprint' || subMode === 'rush-survival') && (
+        <>
+          {/* Compact Top Rush HUD */}
+          <div className="mx-auto flex w-full max-w-[640px] shrink-0 items-center justify-between gap-2 px-3 py-1.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1 font-mono-num font-extrabold text-[var(--accent)]">
+                Score {rushScore}
+              </span>
+              <span className="flex items-center gap-0.5">
+                {[0, 1, 2].map((i) => (
+                  <Heart
+                    key={i}
+                    className={`h-4 w-4 ${
+                      i < 3 - rushStrikes
+                        ? 'fill-red-500 text-red-500'
+                        : 'text-[var(--border-strong)]'
+                    }`}
+                  />
+                ))}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 font-mono-num text-xs">
+              <span
+                className={`rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-bold ${
+                  subMode === 'rush-sprint' && rushTimeSec <= 20
+                    ? 'text-red-400'
+                    : 'text-[var(--text-primary)]'
+                }`}
+              >
+                {subMode === 'rush-sprint' ? formatTimer(rushTimeSec) : `${activePuzzle.elo} Elo`}
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Rec. {subMode === 'rush-sprint' ? puzzleRushSprintBest : puzzleRushSurvivalBest}
+              </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,560px)_1fr]">
-            <div className="flex flex-col items-center gap-2">
-              <div className="w-full max-w-[min(96vw,560px)]">
-                <ChessBoard2D
-                  fen={fen}
-                  orientation={playerColor}
-                  interactive={status !== 'solved'}
-                  allowedColor={playerColor}
-                  lastMove={lastMove}
-                  arrows={hintArrows}
-                  highlightSquare={hintSquare}
-                  showCoordinates={settings.showCoordinates}
-                  animationsEnabled={settings.animationsEnabled}
-                  autoPromoteQueen={false}
-                  onMove={handleMove}
-                />
-              </div>
+          <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+            <div className="w-[min(94vw,calc(100dvh-204px),560px)]">
+              <ChessBoard2D
+                fen={fen}
+                orientation={playerColor}
+                interactive={rushPhase === 'playing'}
+                allowedColor={playerColor}
+                lastMove={lastMove}
+                showCoordinates={settings.showCoordinates}
+                animationsEnabled={settings.animationsEnabled}
+                onMove={handleMove}
+              />
             </div>
+          </main>
 
-            <div className="flex flex-col gap-3">
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-medium text-[var(--accent)]">
-                      Puzzle #{ratedPuzzle.index} · {ratedPuzzle.theme}
-                    </p>
-                    <h2 className="mt-0.5 font-display text-lg font-bold text-[var(--text-primary)]">
-                      {ratedPuzzle.title}
-                    </h2>
+          <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <div className="mx-auto flex w-full max-w-[640px] items-center justify-between gap-2">
+              {rushPhase === 'playing' ? (
+                <>
+                  <div className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
+                    <strong className="text-[var(--text-primary)]">
+                      {playerColor === 'w' ? 'Blancs' : 'Noirs'}
+                    </strong>{' '}
+                    · {activePuzzle.theme} ({activePuzzle.elo})
                   </div>
-                  <span className="font-mono-num text-sm font-bold text-[var(--text-secondary)]">
-                    {ratedPuzzle.elo} Elo
-                  </span>
-                </div>
-
-                <p className="mt-2 text-xs text-[var(--text-secondary)]">
-                  Trait aux{' '}
-                  <strong className="text-[var(--text-primary)]">
-                    {playerColor === 'w' ? 'Blancs' : 'Noirs'}
-                  </strong>{' '}
-                  · Trouvez le meilleur coup tactique.
-                </p>
-
-                {status === 'wrong' && (
-                  <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-400">
-                    <XCircle className="h-4 w-4 shrink-0" />
-                    <span>Ce n’est pas le coup optimal. Réessayez ou utilisez un indice !</span>
-                  </div>
-                )}
-
-                {status === 'solved' && (
-                  <div className="mt-3 space-y-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] p-3 text-xs">
-                    <div className="flex items-center gap-2 font-bold text-[var(--accent)]">
-                      <CheckCircle2 className="h-4 w-4" />
-                      Puzzle résolu !
-                    </div>
-                    <p className="leading-relaxed text-[var(--text-primary)]">{ratedPuzzle.explanation}</p>
-                  </div>
-                )}
-
-                {hintTier >= 1 && status !== 'solved' && (
-                  <div className="mt-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-300">
-                    <strong>Indice : </strong>
-                    {ratedPuzzle.hint}
-                  </div>
-                )}
-
-                {aiCoachHelp && (
-                  <div className="mt-3 space-y-1.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-elevated)]/80 p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-bold text-[var(--accent)]">
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Coach IA · {aiCoachHelp.concept || ratedPuzzle.theme}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {rushHistory.slice(-6).map((item, idx) => (
+                      <span
+                        key={idx}
+                        className={`flex h-6 w-6 items-center justify-center rounded text-[11px] font-bold ${
+                          item === 'ok'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'bg-red-500/15 text-red-400'
+                        }`}
+                      >
+                        {item === 'ok' ? '✓' : '✕'}
                       </span>
-                    </div>
-                    <p className="leading-relaxed text-[var(--text-primary)]">{aiCoachHelp.answer}</p>
-                    {aiCoachHelp.suggestedLine && status === 'solved' && (
-                      <p className="font-mono-num text-[11px] text-[var(--text-secondary)]">
-                        Suite : {aiCoachHelp.suggestedLine}
-                      </p>
-                    )}
+                    ))}
                   </div>
-                )}
-
-                {aiCoachError && (
-                  <p className="mt-2 text-[11px] text-amber-400">{aiCoachError}</p>
-                )}
-
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {status !== 'solved' ? (
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => startRush(subMode)}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl text-sm font-extrabold transition-fast"
+                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                >
+                  {rushPhase === 'over' ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => setHintTier((t) => (t < 2 ? ((t + 1) as 1 | 2) : 2))}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-fast"
-                      >
-                        <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
-                        {hintTier === 0 ? 'Indice (pièce)' : 'Flèche solution'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAskPuzzleCoach}
-                        disabled={aiCoachLoading}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 text-xs font-bold text-[var(--accent)] hover:brightness-110 disabled:opacity-60 transition-fast"
-                      >
-                        {aiCoachLoading ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-4 w-4" />
-                        )}
-                        Indice Coach IA
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFen(ratedPuzzle.fen);
-                          setStepIdx(0);
-                          setStatus('playing');
-                          setHintTier(0);
-                          setAiCoachHelp(null);
-                          setLastMove(
-                            ratedPuzzle.setupMoveUci
-                              ? {
-                                  from: ratedPuzzle.setupMoveUci.slice(0, 2),
-                                  to: ratedPuzzle.setupMoveUci.slice(2, 4),
-                                }
-                              : null
-                          );
-                        }}
-                        className="col-span-2 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-fast"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Réinitialiser le problème
-                      </button>
+                      <RotateCcw className="h-4 w-4" />
+                      Rejouer ({rushScore} résolu{rushScore > 1 ? 's' : ''})
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        onClick={handleAskPuzzleCoach}
-                        disabled={aiCoachLoading}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 text-xs font-bold text-[var(--accent)] hover:brightness-110 disabled:opacity-60 transition-fast"
-                      >
-                        {aiCoachLoading ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-4 w-4" />
-                        )}
-                        Expliquer (Coach IA)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={goNextPuzzle}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl text-sm font-bold transition-fast"
-                        style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                      >
-                        Suivant
-                        <ChevronRight className="h-4 w-4" />
-                      </button>
+                      <Play className="h-4 w-4 fill-current" />
+                      Lancer {subMode === 'rush-sprint' ? 'le Sprint 3 min' : 'la Survie'}
                     </>
                   )}
+                </button>
+              )}
+            </div>
+          </footer>
+        </>
+      )}
+
+      {/* === SUBMODE 4: VISION / COORDINATES TRAINER (30s) === */}
+      {subMode === 'vision' && (
+        <>
+          <div className="mx-auto flex w-full max-w-[640px] shrink-0 items-center justify-between gap-2 px-3 py-1.5 text-xs">
+            <div className="flex items-center gap-2 font-mono-num">
+              <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-extrabold text-[var(--accent)]">
+                {visionScore} cases
+              </span>
+              <span className="text-[var(--text-secondary)]">
+                {visionScore + visionMistakes > 0
+                  ? `${Math.round((visionScore / (visionScore + visionMistakes)) * 100)}%`
+                  : '—'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 font-mono-num">
+              <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-bold text-[var(--text-primary)]">
+                <Timer className="h-3.5 w-3.5 text-[var(--accent)]" />
+                {visionSec}s
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">Rec. {visionBest}</span>
+            </div>
+          </div>
+
+          <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1">
+            <div className="relative w-[min(94vw,calc(100dvh-204px),560px)]">
+              <ChessBoard2D
+                fen="8/8/8/8/8/8/8/8 w - - 0 1"
+                orientation={visionColor}
+                interactive={false}
+                showCoordinates={visionPhase !== 'playing'}
+                onSquareClick={handleVisionClick}
+                squareFeedback={visionFeedback}
+              />
+              {visionPhase === 'playing' && (
+                <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
+                  <span className="rounded-2xl bg-black/55 px-6 py-3 font-mono-num text-5xl font-extrabold text-white shadow-2xl backdrop-blur-xs">
+                    {visionTarget}
+                  </span>
+                </div>
+              )}
+            </div>
+          </main>
+
+          <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <div className="mx-auto flex w-full max-w-[640px] items-center gap-2">
+              {visionPhase === 'playing' ? (
+                <div className="flex w-full items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">Cliquez sur la case :</span>
+                  <span className="font-mono-num text-xl font-extrabold text-[var(--accent)]">
+                    {visionTarget}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setVisionColor((c) => (c === 'w' ? 'b' : 'w'))}
+                    className="min-h-[46px] shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)]"
+                  >
+                    {visionColor === 'w' ? 'Blancs' : 'Noirs'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={startVision}
+                    className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl text-sm font-extrabold transition-fast"
+                    style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    {visionPhase === 'over'
+                      ? `Relancer (${visionScore} trouvées)`
+                      : 'Démarrer Vision (30s)'}
+                  </button>
+                </>
+              )}
+            </div>
+          </footer>
+        </>
+      )}
+
+      {/* Filters & 548-Puzzle Catalogue Modal Drawer */}
+      {filtersDrawerOpen && subMode === 'rated' && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-4"
+          onClick={() => setFiltersDrawerOpen(false)}
+        >
+          <div
+            className="flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                  Filtres & Catalogue ({filteredPuzzles.length}/{allPuzzles.length}
+                  {packLoaded ? ' · CC0' : ''})
+                </h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Elo Tactique <strong className="font-mono-num text-[var(--accent)]">{puzzleElo}</strong> ·{' '}
+                  {solvedPuzzleIds.length} résolus · Série {puzzleStreak}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFiltersDrawerOpen(false)}
+                aria-label="Fermer"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+              {/* Elo Levels */}
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">Niveau Elo</p>
+                <div className="grid grid-cols-5 gap-1">
+                  {(
+                    [
+                      {id: 'all', label: 'Tous'},
+                      {id: 'novice', label: '400-700'},
+                      {id: 'beginner', label: '700-1k'},
+                      {id: 'inter', label: '1k-1.3k'},
+                      {id: 'club', label: '1300+'},
+                    ] as const
+                  ).map((lvl) => (
+                    <button
+                      key={lvl.id}
+                      type="button"
+                      onClick={() => {
+                        setLevelFilter(lvl.id);
+                        setCatalogPage(0);
+                      }}
+                      className={`min-h-[34px] rounded-lg border text-[11px] font-semibold transition-fast ${
+                        levelFilter === lvl.id
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Paginated Puzzles Grid */}
+              {/* Themes + Review Queue */}
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                  Thèmes & File de révision
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReviewOnly((r) => !r);
+                      setCatalogPage(0);
+                    }}
+                    className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition-fast ${
+                      reviewOnly
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-300'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    À revoir ({reviewPuzzleIds.length})
+                  </button>
+                  {THEMES_FILTER.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        setThemeFilter(t);
+                        setCatalogPage(0);
+                      }}
+                      className={`min-h-[32px] rounded-lg border px-2.5 text-[11px] font-semibold transition-fast ${
+                        themeFilter === t
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Paginated Catalogue Grid */}
               {(() => {
                 const pageSize = 48;
                 const totalPages = Math.max(1, Math.ceil(filteredPuzzles.length / pageSize));
@@ -769,49 +1063,44 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                 );
 
                 return (
-                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                        <Target className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Catalogue ({filteredPuzzles.length} problèmes{packLoaded ? ' · CC0' : ''})
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        Problèmes ({filteredPuzzles.length})
                       </span>
-                      {totalPages > 1 ? (
+                      {totalPages > 1 && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             disabled={safePage === 0}
                             onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
-                            className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] disabled:opacity-40"
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] disabled:opacity-40"
                             aria-label="Page précédente"
                           >
                             <ChevronLeft className="h-3.5 w-3.5" />
                           </button>
-                          <span className="px-1.5 font-mono-num text-[11px] text-[var(--text-muted)]">
+                          <span className="px-1 font-mono-num text-[11px] text-[var(--text-muted)]">
                             {safePage + 1}/{totalPages}
                           </span>
                           <button
                             type="button"
                             disabled={safePage >= totalPages - 1}
                             onClick={() => setCatalogPage((p) => Math.min(totalPages - 1, p + 1))}
-                            className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] disabled:opacity-40"
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] disabled:opacity-40"
                             aria-label="Page suivante"
                           >
                             <ChevronRight className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                      ) : (
-                        <span className="text-[var(--text-muted)]">Vert = résolu · Or = à revoir</span>
                       )}
                     </div>
 
                     {visibleSlice.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-                        {reviewOnly
-                          ? 'Aucun puzzle en attente dans votre file « À revoir ».'
-                          : 'Aucun puzzle ne correspond à ce filtre.'}
+                      <p className="py-6 text-center text-[var(--text-muted)]">
+                        Aucun puzzle ne correspond à ce filtre.
                       </p>
                     ) : (
-                      <div className="grid max-h-[250px] grid-cols-6 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-8">
+                      <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-8">
                         {visibleSlice.map((p) => {
                           const isSolved = solvedPuzzleIds.includes(p.id);
                           const isReview = reviewSet.has(p.id);
@@ -820,15 +1109,18 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                             <button
                               key={p.id}
                               type="button"
-                              onClick={() => setActiveId(p.id)}
-                              className={`flex h-10 items-center justify-center rounded-lg border font-mono-num text-xs font-bold transition-fast ${
+                              onClick={() => {
+                                setActiveId(p.id);
+                                setFiltersDrawerOpen(false);
+                              }}
+                              className={`flex h-9 items-center justify-center rounded-lg border font-mono-num text-xs font-bold transition-fast ${
                                 isActive
                                   ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]'
                                   : isReview
                                     ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
                                     : isSolved
                                       ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                               }`}
                               title={`#${p.index} ${p.title} (${p.elo} Elo)`}
                             >
@@ -842,287 +1134,6 @@ export const PuzzlesView: React.FC<PuzzlesViewProps> = ({
                 );
               })()}
             </div>
-          </div>
-        </>
-      )}
-
-      {/* === SUBMODE 2 & 3: PUZZLE RUSH (SPRINT 3 MIN / SURVIVAL) === */}
-      {(subMode === 'rush-sprint' || subMode === 'rush-survival') && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,560px)_1fr]">
-          <div className="flex flex-col items-center gap-2">
-            <div className="w-full max-w-[min(96vw,560px)]">
-              <ChessBoard2D
-                fen={fen}
-                orientation={playerColor}
-                interactive={rushPhase === 'playing'}
-                allowedColor={playerColor}
-                lastMove={lastMove}
-                showCoordinates={settings.showCoordinates}
-                animationsEnabled={settings.animationsEnabled}
-                onMove={handleMove}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                {subMode === 'rush-sprint' ? (
-                  <Flame className="h-5 w-5 text-amber-400" />
-                ) : (
-                  <Shield className="h-5 w-5 text-[var(--accent)]" />
-                )}
-                <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-                  {subMode === 'rush-sprint' ? 'Puzzle Rush · Sprint 3 min' : 'Puzzle Rush · Survie'}
-                </h2>
-              </div>
-              <span className="font-mono-num text-xs font-semibold text-[var(--text-muted)]">
-                Record :{' '}
-                <strong className="text-[var(--accent)]">
-                  {subMode === 'rush-sprint' ? puzzleRushSprintBest : puzzleRushSurvivalBest}
-                </strong>
-              </span>
-            </div>
-
-            {/* Score + Lives + Timer Row */}
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">Score</p>
-                <p className="font-mono-num text-2xl font-extrabold text-[var(--accent)]">
-                  {rushScore}
-                </p>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">Vies</p>
-                <div className="mt-1.5 flex items-center justify-center gap-1">
-                  {[0, 1, 2].map((i) => (
-                    <Heart
-                      key={i}
-                      className={`h-5 w-5 ${
-                        i < 3 - rushStrikes ? 'fill-red-500 text-red-500' : 'text-[var(--border-strong)]'
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  {subMode === 'rush-sprint' ? 'Chrono' : 'Niveau'}
-                </p>
-                <p
-                  className={`font-mono-num text-xl font-extrabold ${
-                    subMode === 'rush-sprint' && rushTimeSec <= 20
-                      ? 'text-red-400'
-                      : 'text-[var(--text-primary)]'
-                  }`}
-                >
-                  {subMode === 'rush-sprint' ? formatTimer(rushTimeSec) : activePuzzle.elo}
-                </p>
-              </div>
-            </div>
-
-            {rushPhase === 'idle' && (
-              <div className="space-y-4 py-4">
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {subMode === 'rush-sprint'
-                    ? 'Résolvez un maximum de problèmes tactiques de difficulté croissante en 3 minutes ! Trois erreurs mettent fin à la série.'
-                    : 'Prenez votre temps et gravissez tous les niveaux de 600 à 2200 Elo sans limite de chrono. Trois erreurs mettent fin à la survie.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => startRush(subMode)}
-                  className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl text-sm font-extrabold transition-fast"
-                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  Lancer {subMode === 'rush-sprint' ? 'le Sprint 3 min' : 'la Survie'}
-                </button>
-              </div>
-            )}
-
-            {rushPhase === 'playing' && (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3 text-xs">
-                  <p className="font-semibold text-[var(--text-primary)]">
-                    Trait aux {playerColor === 'w' ? 'Blancs' : 'Noirs'} · {activePuzzle.elo} Elo
-                  </p>
-                  <p className="mt-0.5 text-[var(--text-secondary)]">
-                    Thème : {activePuzzle.theme} — jouez le meilleur coup !
-                  </p>
-                </div>
-
-                {/* Chess.com Green/Red Rush History Strip */}
-                {rushHistory.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {rushHistory.map((item, idx) => (
-                      <span
-                        key={idx}
-                        className={`flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-bold ${
-                          item === 'ok'
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : 'bg-red-500/15 text-red-400'
-                        }`}
-                      >
-                        {item === 'ok' ? '✓' : '✕'}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {rushPhase === 'over' && (
-              <div className="space-y-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] p-4 text-center">
-                <Trophy className="mx-auto h-7 w-7 text-[var(--accent)]" />
-                <p className="font-display text-lg font-bold text-[var(--text-primary)]">
-                  Série terminée · {rushScore} résolu{rushScore > 1 ? 's' : ''} !
-                </p>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Record personnel :{' '}
-                  <strong className="font-mono-num text-[var(--text-primary)]">
-                    {Math.max(
-                      rushScore,
-                      subMode === 'rush-sprint' ? puzzleRushSprintBest : puzzleRushSurvivalBest
-                    )}
-                  </strong>
-                </p>
-                <button
-                  type="button"
-                  onClick={() => startRush(subMode)}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl text-xs font-bold transition-fast"
-                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Rejouer
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* === SUBMODE 4: VISION / COORDINATES TRAINER (30s) === */}
-      {subMode === 'vision' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,560px)_1fr]">
-          <div className="flex flex-col items-center gap-2">
-            <div className="relative w-full max-w-[min(96vw,560px)]">
-              <ChessBoard2D
-                fen="8/8/8/8/8/8/8/8 w - - 0 1"
-                orientation={visionColor}
-                interactive={false}
-                showCoordinates={visionPhase !== 'playing'}
-                onSquareClick={handleVisionClick}
-                squareFeedback={visionFeedback}
-              />
-
-              {/* Centered Big Target Coordinate Overlay while playing (Chess.com Vision) */}
-              {visionPhase === 'playing' && (
-                <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
-                  <span className="rounded-2xl bg-black/55 px-6 py-3 font-mono-num text-5xl font-extrabold text-white shadow-2xl backdrop-blur-xs">
-                    {visionTarget}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Compass className="h-5 w-5 text-[var(--accent)]" />
-                <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-                  Entraînement Vision (Coordonnées)
-                </h2>
-              </div>
-              <span className="font-mono-num text-xs text-[var(--text-muted)]">
-                Record : <strong className="text-[var(--accent)]">{visionBest}</strong>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">Trouvées</p>
-                <p className="font-mono-num text-2xl font-extrabold text-[var(--accent)]">
-                  {visionScore}
-                </p>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">Précision</p>
-                <p className="font-mono-num text-xl font-bold text-[var(--text-primary)]">
-                  {visionScore + visionMistakes > 0
-                    ? `${Math.round((visionScore / (visionScore + visionMistakes)) * 100)}%`
-                    : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-center">
-                <p className="text-[11px] text-[var(--text-muted)]">Temps</p>
-                <p className="inline-flex items-center gap-1 font-mono-num text-xl font-extrabold text-[var(--text-primary)]">
-                  <Timer className="h-4 w-4 text-[var(--accent)]" />
-                  {visionSec}s
-                </p>
-              </div>
-            </div>
-
-            {visionPhase !== 'playing' && (
-              <div className="space-y-3">
-                <div className="flex gap-2">
-                  {(
-                    [
-                      {id: 'w', label: 'Vue Blancs'},
-                      {id: 'b', label: 'Vue Noirs'},
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setVisionColor(opt.id)}
-                      className={`min-h-[42px] flex-1 rounded-xl border text-xs font-semibold transition-fast ${
-                        visionColor === opt.id
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                {visionPhase === 'over' && (
-                  <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] p-3.5 text-center text-xs">
-                    <p className="font-display text-base font-bold text-[var(--text-primary)]">
-                      Temps écoulé ! {visionScore} cases trouvées
-                    </p>
-                    <p className="mt-0.5 text-[var(--text-secondary)]">
-                      {visionMistakes} erreur{visionMistakes > 1 ? 's' : ''} · Record :{' '}
-                      <strong className="font-mono-num">{Math.max(visionBest, visionScore)}</strong>
-                    </p>
-                  </div>
-                )}
-
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  Les coordonnées sont masquées pendant le défi : cliquez le plus vite possible sur la case affichée au centre de l’échiquier pendant 30 secondes.
-                </p>
-
-                <button
-                  type="button"
-                  onClick={startVision}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl text-sm font-extrabold transition-fast"
-                  style={{backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)'}}
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  {visionPhase === 'over' ? 'Relancer 30 secondes' : 'Démarrer le défi Vision (30 s)'}
-                </button>
-              </div>
-            )}
-
-            {visionPhase === 'playing' && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
-                <p className="text-xs text-[var(--text-muted)]">Cliquez sur la case</p>
-                <p className="mt-1 font-mono-num text-4xl font-extrabold text-[var(--accent)]">
-                  {visionTarget}
-                </p>
-              </div>
-            )}
           </div>
         </div>
       )}

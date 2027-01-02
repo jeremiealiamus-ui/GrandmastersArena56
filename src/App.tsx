@@ -375,7 +375,8 @@ export default function App() {
     });
   }, []);
 
-  const isImmersiveBoardView = view === 'play' || view === 'review';
+  const isImmersiveBoardView =
+    view === 'play' || view === 'review' || view === 'moments' || view === 'puzzles';
   const collapsed = settings.sidebarCollapsed;
   const division = getDivision(profile.elo);
 
@@ -582,6 +583,7 @@ export default function App() {
             onSolvePuzzle={handleSolvePuzzle}
             onFailPuzzle={handleFailPuzzle}
             onRecordTrainingBest={handleRecordTrainingBest}
+            onBack={() => setView('hub')}
           />
         )}
 
